@@ -1,0 +1,15 @@
+{
+    "applinks": {
+        "apps": [],
+        "details": [
+            {
+                "appID": "REPLACE_WITH_TEAM_ID.com.pamtok.app",
+                "paths": [
+                    "/video/*",
+                    "/profile/*",
+                    "/post/*"
+                ]
+            }
+        ]
+    }
+}

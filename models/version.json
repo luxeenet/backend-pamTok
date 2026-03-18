@@ -1,0 +1,10 @@
+{
+  "latestVersion": "2.0.0",
+  "minSupportedVersion": "1.5.0",
+  "platform": "android",
+  "updateMessage": "Your version is no longer supported. Please update to 2.0.0 to continue using Pamtok.",
+  "isForceUpdate": true,
+  "androidAppLink": "https://play.google.com/store/apps/details?id=com.shortie.app",
+  "iosAppLink": "https://apps.apple.com/app/shortie/id123456789",
+  "releaseDate": "2026-01-11"
+}
