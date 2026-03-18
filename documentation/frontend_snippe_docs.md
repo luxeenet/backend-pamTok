@@ -128,11 +128,47 @@ Use this endpoint for **Mobile Money** if the customer missed the initial push n
 
 ---
 
-## How It Works flow (Frontend)
+## 3. How It Works Flow (Native App Integration)
 
-1.  **Selection**: User selects a coin plan and chooses payment method (Mobile or Card).
-2.  **Initiate**: Call `/client/snippe/pay`.
-    *   If **Mobile**: User receives USSD push on phone immediately. Show "Waiting for payment authorization" screen with an option to **"Retry Push"** after a timeout.
-    *   If **Card**: Redirect user to `payment_url`.
-3.  **Completion**: Backend handles webhook asynchronously and credits coins.
-4.  **Verification**: Frontend should poll backend or use sockets (if implemented) to check user coin balance update, or wait for webhook to trigger appropriate notification.
+Since the app is Native (Mobile) and the layout requires redirecting to a payment page for **Card** or **QR**, the backend uses `redirect_url` configured with HTTPS URLs.
+
+To integrate this in a Native App safely, follow the **WebView Interception Pattern**:
+
+### 🔄 The Workflow
+
+1.  **Selection**: User selects a coin plan and chooses **Card**.
+2.  **Initiate Call**: The app calls `/client/snippe/pay` with `paymentType: "card"`.
+3.  **Extract URL**: The backend returns a data object containing `payment_url` (e.g., `https://tz.selcom.online/...`).
+4.  **Open WebView**:
+    *   Open the `payment_url` in a **WebView** inside the app (e.g., Flutter `webview_flutter`, React Native `react-native-webview`, or Native standard views).
+5.  **Listen to Navigation (Interception)**:
+    *   Configure the WebView to **listen to URL changes** (Navigation Listener / Delegate).
+    *   Check every loaded URL.
+    *   If the URL **Starts With** your configured `redirect_url` (e.g., `https://realapi.pamtok.com/client/snippe/payment-success`) OR `cancel_url` (`https://realapi.pamtok.com/client/snippe/payment-cancel`):
+        *   **CLOSE upper WebView container** immediately.
+        *   Do **NOT** let the WebView navigate further or render an error page if it is not accessible.
+6.  **Verify Status**:
+    *   After closing the WebView, show a Loading/Polling screen ("Processing Payment").
+    *   **Poll the backend** or use **Sockets** to check for the user's coin balance update (since webhooks are asynchronous and can take up to 3-5 seconds to reconcile).
+
+---
+
+> [!TIP]
+> **Interception Example (Pseudo Custom Header logic / Navigation)**
+> ```dart
+> // Example Flutter Navigation Interception
+> WebView(
+>   initialUrl: paymentUrl,
+>   navigationDelegate: (NavigationRequest request) {
+>     if (request.url.startsWith("https://realapi.pamtok.com/client/snippe/payment-success")) {
+>        Navigator.pop(context); // Close WebView
+>        showSuccessDialog();    // Show processing/sucess
+>        return NavigationDecision.prevent;
+>     }
+>     return NavigationDecision.navigate;
+>   },
+> )
+> ```
+
+---
+

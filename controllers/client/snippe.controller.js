@@ -36,11 +36,13 @@ exports.createPayment = async (req, res) => {
         const uniqueId = generateHistoryUniqueId().toString();
         let phoneNumber = phone || phone_number || user.mobileNumber || "";
 
-        // Format phone number to international standard (255 for Tanzania) if it starts with 0
-        if (phoneNumber.startsWith("0")) {
-            phoneNumber = "255" + phoneNumber.substring(1);
-        } else if (phoneNumber && !phoneNumber.startsWith("255")) {
-            phoneNumber = "255" + phoneNumber;
+        if (phoneNumber) {
+            // Format phone number to international standard (255 for Tanzania) if it starts with 0
+            if (phoneNumber.startsWith("0")) {
+                phoneNumber = "255" + phoneNumber.substring(1);
+            } else if (!phoneNumber.startsWith("255")) {
+                phoneNumber = "255" + phoneNumber;
+            }
         }
 
         // Validation for mobile payment
@@ -94,8 +96,8 @@ exports.createPayment = async (req, res) => {
         };
 
         if (paymentType === 'card' || paymentType === 'dynamic-qr') {
-            paymentData.details.redirect_url = `${process.env.FRONTEND_URL || "https://pamtok.com"}/payment-success`;
-            paymentData.details.cancel_url = `${process.env.FRONTEND_URL || "https://pamtok.com"}/payment-cancel`;
+            paymentData.details.redirect_url = `${host.endsWith("/") ? host.slice(0, -1) : host}/client/snippe/payment-success`;
+            paymentData.details.cancel_url = `${host.endsWith("/") ? host.slice(0, -1) : host}/client/snippe/payment-cancel`;
         }
 
         const response = await SnippeService.initiatePayment(paymentData, setting.snippeApiKey);
@@ -216,5 +218,67 @@ exports.triggerPush = async (req, res) => {
     } catch (error) {
         console.error("[Snippe-Controller] Trigger Push Error:", error.message);
         return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+    }
+};
+
+/**
+ * Handle Payment Success Redirect (HTML Response)
+ */
+exports.paymentSuccess = async (req, res) => {
+    try {
+        return res.send(`
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="UTF-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <title>Payment Successful</title>
+                <style>
+                    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; background-color: #f0fdf4; color: #166534; text-align: center; padding: 20px; }
+                    .icon { font-size: 64px; color: #22c55e; margin-bottom: 20px; }
+                    h1 { font-size: 24px; margin-bottom: 10px; }
+                    p { font-size: 16px; color: #15803d; }
+                </style>
+            </head>
+            <body>
+                <div class="icon">✅</div>
+                <h1>Payment Successful</h1>
+                <p>You can now return to the app.</p>
+            </body>
+            </html>
+        `);
+    } catch (error) {
+        return res.status(500).send("An error occurred");
+    }
+};
+
+/**
+ * Handle Payment Cancel Redirect (HTML Response)
+ */
+exports.paymentCancel = async (req, res) => {
+    try {
+        return res.send(`
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="UTF-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <title>Payment Cancelled</title>
+                <style>
+                    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; background-color: #fff1f2; color: #9f1239; text-align: center; padding: 20px; }
+                    .icon { font-size: 64px; color: #e11d48; margin-bottom: 20px; }
+                    h1 { font-size: 24px; margin-bottom: 10px; }
+                    p { font-size: 16px; color: #be123c; }
+                </style>
+            </head>
+            <body>
+                <div class="icon">❌</div>
+                <h1>Payment Cancelled</h1>
+                <p>You can now return to the app.</p>
+            </body>
+            </html>
+        `);
+    } catch (error) {
+        return res.status(500).send("An error occurred");
     }
 };
