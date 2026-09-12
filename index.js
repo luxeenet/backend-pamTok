@@ -244,25 +244,6 @@ app.use((req, res, next) => {
 // ------------------------------------------------------------
 
 app.use(
-  "/.well-known",
-  express.static(
-    path.join(__dirname, "public/.well-known"),
-    {
-      setHeaders: function (res, filePath) {
-        if (
-          filePath.endsWith("apple-app-site-association")
-        ) {
-          res.setHeader(
-            "Content-Type",
-            "application/json"
-          );
-        }
-      },
-    }
-  )
-);
-
-app.use(
   "/storage",
   express.static(path.join(__dirname, "storage")),
   express.static(path.join(__dirname, "public/storage"))
