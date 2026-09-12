@@ -39,6 +39,8 @@ exports.notificationList = async (req, res) => {
       body: n.body,
       type: n.type,
       contentId: n.contentId,
+      commentId: n.commentId || null,
+      ownerId: n.ownerId || null,
       isRead: n.isRead,
       senderId: n.senderId,
       senderName: n.senderName,

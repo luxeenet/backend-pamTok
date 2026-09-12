@@ -6,12 +6,15 @@ const Post = require("../../models/post.model");
 const Video = require("../../models/video.model");
 const LikeHistoryOfpostOrvideoComment = require("../../models/likeHistoryOfpostOrvideoComment.model");
 const Notification = require("../../models/notification.model");
+const HashTag = require("../../models/hashTag.model");
+const HashTagUsageHistory = require("../../models/hashTagUsageHistory.model");
 
 //day.js
 const dayjs = require("dayjs");
 
-//mongoose
 const mongoose = require("mongoose");
+const CommentReaction = require("../../models/commentReaction.model");
+const { getLinkMetadata } = require("../../util/linkPreviewHelper");
 
 //private key
 const admin = require("../../util/privateKey");
@@ -358,6 +361,7 @@ exports.commentOfPostOrVideo = async (req, res) => {
     const userId = new mongoose.Types.ObjectId(req.query.userId);
     const commentText = req.query.commentText.trim();
     const replyTo = req.query.replyTo ? new mongoose.Types.ObjectId(req.query.replyTo) : null;
+    const battleSide = req.query.battleSide || "";
 
     // --- MENTION PARSING ---
     // Extract @username from text
@@ -372,6 +376,24 @@ exports.commentOfPostOrVideo = async (req, res) => {
     const mentionedUsers = await User.find({ userName: { $in: mentionedUsernames } }).select("_id name fcmToken image");
     const mentionedUserIds = mentionedUsers.map(u => u._id);
 
+    // --- HASHTAG PARSING ---
+    const hashtagRegex = /#(\w+)/g;
+    const hashtagNames = [];
+    while ((match = hashtagRegex.exec(commentText)) !== null) {
+      hashtagNames.push(match[1]);
+    }
+
+    const hashtagIds = [];
+    if (hashtagNames.length > 0) {
+      for (const name of hashtagNames) {
+        let hashtag = await HashTag.findOne({ hashTag: name.toLowerCase() });
+        if (!hashtag) {
+          hashtag = await HashTag.create({ hashTag: name.toLowerCase() });
+        }
+        hashtagIds.push(hashtag._id);
+      }
+    }
+
 
     // --- CASE 1: COMMENT ON POST ---
     if (req.query.type === "post") {
@@ -380,6 +402,14 @@ exports.commentOfPostOrVideo = async (req, res) => {
       }
 
       const postId = new mongoose.Types.ObjectId(req.query.postId);
+
+      // --- LINK PREVIEW PARSING ---
+      const urlRegex = /(https?:\/\/[^\s]+)/g;
+      const urls = commentText.match(urlRegex);
+      let linkMetadata = null;
+      if (urls && urls.length > 0) {
+        linkMetadata = await getLinkMetadata(urls[0]);
+      }
 
       // 1. Validate and Create Comment
       const [user, post] = await Promise.all([
@@ -397,8 +427,17 @@ exports.commentOfPostOrVideo = async (req, res) => {
         commentText,
         replyTo,
         uploaderId: post.userId,
-        mentions: mentionedUserIds
+        mentions: mentionedUserIds,
+        hashtags: hashtagIds,
+        linkMetadata: linkMetadata || undefined
       });
+
+      // --- Log Hashtag Usage ---
+      if (hashtagIds.length > 0) {
+        await Promise.all(hashtagIds.map(tagId =>
+          HashTagUsageHistory.create({ userId, hashTagId: tagId, postId })
+        ));
+      }
 
 
       // 2. ✅ ATOMIC UPDATE: Increment post commentCount
@@ -443,10 +482,33 @@ exports.commentOfPostOrVideo = async (req, res) => {
       }
 
 
+      // 4. Emit Global Socket Event for Real-Time Sync
+      if (global.io) {
+        global.io.emit("comment:new", {
+          ...postOrVideoComment.toObject(),
+          userId: {
+            _id: user._id,
+            name: user.name,
+            userName: user.userName,
+            image: user.image,
+            isVip: user.isVip
+          }
+        });
+      }
+
       return res.status(200).json({
         status: true,
         message: "Comment passed on post.",
-        postOrVideoComment
+        postOrVideoComment: {
+          ...postOrVideoComment.toObject(),
+          userId: {
+            _id: user._id,
+            name: user.name,
+            userName: user.userName,
+            image: user.image,
+            isVip: user.isVip
+          }
+        }
       });
 
       // --- CASE 2: COMMENT ON VIDEO ---
@@ -456,6 +518,14 @@ exports.commentOfPostOrVideo = async (req, res) => {
       }
 
       const videoId = new mongoose.Types.ObjectId(req.query.videoId);
+
+      // --- LINK PREVIEW PARSING ---
+      const urlRegex = /(https?:\/\/[^\s]+)/g;
+      const urls = commentText.match(urlRegex);
+      let linkMetadata = null;
+      if (urls && urls.length > 0) {
+        linkMetadata = await getLinkMetadata(urls[0]);
+      }
 
       const [user, video] = await Promise.all([
         User.findOne({ _id: userId }).lean(),
@@ -472,12 +542,30 @@ exports.commentOfPostOrVideo = async (req, res) => {
         commentText,
         replyTo,
         uploaderId: video.userId,
-        mentions: mentionedUserIds
+        mentions: mentionedUserIds,
+        hashtags: hashtagIds,
+        battleSide,
+        linkMetadata: linkMetadata || undefined
       });
+
+      // --- Log Hashtag Usage ---
+      if (hashtagIds.length > 0) {
+        await Promise.all(hashtagIds.map(tagId =>
+          HashTagUsageHistory.create({ userId, hashTagId: tagId, videoId })
+        ));
+      }
 
 
       // 2. ✅ ATOMIC UPDATE: Increment video commentCount
-      await Video.findByIdAndUpdate(videoId, { $inc: { commentCount: 1 } });
+      const updatedVideo = await Video.findByIdAndUpdate(videoId, { $inc: { commentCount: 1 } }, { new: true });
+
+      // --- REAL-TIME SYNC ---
+      if (global.emitVideoUpdate) {
+        global.emitVideoUpdate(videoId, {
+          commentCount: updatedVideo.commentCount,
+          formattedCommentCount: updatedVideo.formattedCommentCount || formatCount(updatedVideo.commentCount)
+        });
+      }
 
       // 3. Notification Logic
       // Update User Interests (Dynamic boost for commenting)
@@ -497,15 +585,31 @@ exports.commentOfPostOrVideo = async (req, res) => {
         }
       }
 
+      let contentType = "video";
+      if (video.playlistId) {
+        contentType = "video playlist";
+      } else if (video.type === "image_carousel") {
+        contentType = "post";
+      } else if (video.type === "post" || video.type === "poll" || video.type === "text") {
+        contentType = "post";
+      } else if (video.isReel === false) {
+        contentType = "video";
+      } else {
+        contentType = "reel";
+      }
+
+      const isPost = contentType === "post" || contentType === "video playlist" || contentType === "reel" || (video.isReel === false && video.images && video.images.length > 0);
+      const imageForNotification = (isPost && video.images && video.images.length > 0) ? video.images[0] : (video.videoImage || "");
+
       // a. Notify Owner
       if (video.userId.toString() !== userId.toString()) {
-        sendCommentNotification(video.userId, userId, "video", video.videoImage, videoId, postOrVideoComment._id, video.userId);
+        sendCommentNotification(video.userId, userId, contentType, imageForNotification, videoId, postOrVideoComment._id, video.userId);
       }
 
       // b. Notify Mentioned Users
       mentionedUsers.forEach(mentionedUser => {
         if (mentionedUser._id.toString() !== userId.toString()) {
-          sendMentionNotification(mentionedUser, user, "video", video.videoImage, videoId, postOrVideoComment._id, video.userId);
+          sendMentionNotification(mentionedUser, user, contentType, imageForNotification, videoId, postOrVideoComment._id, video.userId);
         }
       });
 
@@ -513,14 +617,52 @@ exports.commentOfPostOrVideo = async (req, res) => {
       if (replyTo) {
         const parentComment = await PostOrVideoComment.findById(replyTo).populate("userId");
         if (parentComment && parentComment.userId._id.toString() !== userId.toString()) {
-          sendReplyNotification(parentComment.userId, user, "video", video.videoImage, videoId, postOrVideoComment._id, video.userId);
+          sendReplyNotification(parentComment.userId, user, contentType, imageForNotification, videoId, postOrVideoComment._id, video.userId);
         }
+      }
+
+      // 4. Emit Global Socket Event
+      if (global.io) {
+        global.io.emit("comment:new", {
+          ...postOrVideoComment.toObject(),
+          userId: {
+            _id: user._id,
+            name: user.name,
+            userName: user.userName,
+            image: user.image,
+            isVip: user.isVip
+          }
+        });
+      }
+
+      if (global.io && video.isReelBattle && video.battleStatus === "active") {
+        global.io.emit("battle:comment", {
+          videoId: videoId.toString(),
+          commentText,
+          battleSide,
+          user: {
+            _id: user._id,
+            name: user.name,
+            userName: user.userName,
+            image: user.image,
+            isVip: user.isVip
+          }
+        });
       }
 
       return res.status(200).json({
         status: true,
         message: "Comment passed on video.",
-        postOrVideoComment
+        postOrVideoComment: {
+          ...postOrVideoComment.toObject(),
+          userId: {
+            _id: user._id,
+            name: user.name,
+            userName: user.userName,
+            image: user.image,
+            isVip: user.isVip
+          }
+        }
       });
 
     } else {
@@ -542,25 +684,27 @@ async function sendCommentNotification(ownerId, senderId, type, image, contentId
       User.findById(senderId).lean()
     ]);
 
-    if (!owner || !owner.fcmToken) return;
+    if (!owner) return;
 
     const { sendNotification } = require("../../util/notificationHelper");
 
     const title = "New Comment! 💬";
-    const body = `Hey! ${sender ? sender.name : 'A user'} has commented on your ${type}. Check it out!`;
+    const body = `Hey! ${sender ? sender.name : 'A user'} commented on your ${type}. Check it out!`;
+    const notificationType = (type === 'post' || type === 'image_carousel') ? "POST_COMMENT" : "COMMENT";
 
     await sendNotification({
       userId: ownerId,
       title,
       body,
-      type: "POSTCOMMENT",
+      type: notificationType,
       contentId: contentId.toString(),
+      commentId: commentId.toString(),
       senderId: senderId.toString(),
       senderName: sender ? sender.name : "A user",
       senderImage: sender ? (sender.image || "") : "",
       image: image || "", // Rich notification!
-      ownerId: uploaderId.toString(),
-      fcmToken: owner.fcmToken,
+      ownerId: uploaderId ? uploaderId.toString() : ownerId.toString(),
+      fcmToken: owner.fcmToken || "",
     });
   } catch (err) {
     console.log("Notification helper error:", err.message);
@@ -571,25 +715,26 @@ async function sendCommentNotification(ownerId, senderId, type, image, contentId
 // --- HELPER 2: Mention Notification ---
 async function sendMentionNotification(mentionedUser, sender, type, image, contentId, commentId, uploaderId) {
   try {
-    if (!mentionedUser || !mentionedUser.fcmToken) return;
+    if (!mentionedUser) return;
 
     const { sendNotification } = require("../../util/notificationHelper");
 
     const title = "You're Mentioned! 📣";
-    const body = `${sender.name} mentioned you in a comment: "${type === 'video' ? 'Video' : 'Post'}"`;
+    const body = `${sender.name} mentioned you in a comment on a ${type === 'video' ? 'Video' : 'Post'}`;
 
     await sendNotification({
       userId: mentionedUser._id,
       title,
       body,
-      type: "MENTION",
+      type: type === 'post' ? "POST_MENTION" : "MENTION",
       contentId: contentId.toString(),
+      commentId: commentId.toString(),
       senderId: sender._id.toString(),
       senderName: sender.name,
       senderImage: sender.image || "",
       image: image || "", // Rich notification!
-      ownerId: uploaderId.toString(),
-      fcmToken: mentionedUser.fcmToken,
+      ownerId: uploaderId ? uploaderId.toString() : mentionedUser._id.toString(),
+      fcmToken: mentionedUser.fcmToken || "",
     });
   } catch (err) {
     console.log("Mention notification error:", err.message);
@@ -597,10 +742,57 @@ async function sendMentionNotification(mentionedUser, sender, type, image, conte
 }
 
 
-// --- HELPER 3: Reply Notification ---
-async function sendReplyNotification(parentAuthor, sender, type, image, contentId, commentId, uploaderId) {
+// --- HELPER 3: Reaction Notification ---
+async function sendReactionNotification(ownerId, senderId, reactionType, image, contentId, commentId, uploaderId) {
   try {
-    if (!parentAuthor || !parentAuthor.fcmToken) return;
+    const [owner, sender] = await Promise.all([
+      User.findById(ownerId).lean(),
+      User.findById(senderId).lean()
+    ]);
+
+    if (!owner) return;
+
+    const { sendNotification } = require("../../util/notificationHelper");
+
+    const reactionEmoji = {
+      like: "👍",
+      love: "❤️",
+      haha: "😆",
+      wow: "😮",
+      sad: "😢",
+      angry: "😡"
+    }[reactionType] || "👍";
+
+    const title = `New Reaction! ${reactionEmoji}`;
+    const body = `${sender ? sender.name : 'A user'} reacted "${reactionType}" to your comment.`;
+
+    await sendNotification({
+      userId: ownerId,
+      title,
+      body,
+      type: "REACTION",
+      contentId: contentId.toString(),
+      commentId: commentId.toString(),
+      senderId: senderId.toString(),
+      senderName: sender ? sender.name : "A user",
+      senderImage: sender ? (sender.image || "") : "",
+      image: image || "",
+      ownerId: uploaderId ? uploaderId.toString() : ownerId.toString(),
+      fcmToken: owner.fcmToken || "",
+    });
+  } catch (err) {
+    console.log("Reaction notification error:", err.message);
+  }
+}
+
+// --- HELPER 4: Reply Notification ---
+async function sendReplyNotification(parentAuthorIdOrObj, sender, type, image, contentId, commentId, uploaderId) {
+  try {
+    let parentAuthor = parentAuthorIdOrObj;
+    if (parentAuthor && (!parentAuthor._id || !parentAuthor.name)) {
+      parentAuthor = await User.findById(parentAuthor).lean();
+    }
+    if (!parentAuthor) return;
 
     const { sendNotification } = require("../../util/notificationHelper");
 
@@ -611,14 +803,15 @@ async function sendReplyNotification(parentAuthor, sender, type, image, contentI
       userId: parentAuthor._id,
       title,
       body,
-      type: "COMMENT", // Use COMMENT as base type or separate enum if needed
+      type: "COMMENT",
       contentId: contentId.toString(),
+      commentId: commentId.toString(),
       senderId: sender._id.toString(),
       senderName: sender.name,
       senderImage: sender.image || "",
       image: image || "", // Rich notification!
-      ownerId: uploaderId.toString(),
-      fcmToken: parentAuthor.fcmToken,
+      ownerId: uploaderId ? uploaderId.toString() : parentAuthor._id.toString(),
+      fcmToken: parentAuthor.fcmToken || "",
     });
   } catch (err) {
     console.log("Reply notification error:", err.message);
@@ -628,73 +821,93 @@ async function sendReplyNotification(parentAuthor, sender, type, image, contentI
 
 
 
-//create like or dislike of particular comment
-exports.likeOrDislikeOfComment = async (req, res) => {
+//create like or reaction of particular comment
+exports.reactToComment = async (req, res) => {
   try {
-    if (!req.query.userId || !req.query.postOrVideoCommentId) {
+    const { userId, commentId, reactionType } = req.body;
+    if (!userId || !commentId || !reactionType) {
       return res.status(200).json({ status: false, message: "Oops ! Invalid details." });
     }
 
-    const userId = new mongoose.Types.ObjectId(req.query.userId);
-    const postOrVideoCommentId = new mongoose.Types.ObjectId(req.query.postOrVideoCommentId);
+    const userObjectId = new mongoose.Types.ObjectId(userId);
+    const commentObjectId = new mongoose.Types.ObjectId(commentId);
 
-    const [user, postOrVideoComment, alreadylikedPostOrVideoComment] = await Promise.all([
-      User.findOne({ _id: userId }).lean(),
-      PostOrVideoComment.findById(postOrVideoCommentId),
-      LikeHistoryOfpostOrvideoComment.findOne({
-        userId: userId,
-        postOrvideoCommentId: postOrVideoCommentId,
-      }),
+    const validReactions = ["like", "love", "haha", "wow", "sad", "angry"];
+    if (!validReactions.includes(reactionType)) {
+      return res.status(200).json({ status: false, message: "Invalid reaction type." });
+    }
+
+    const [user, comment, existingReaction] = await Promise.all([
+      User.findById(userObjectId).lean(),
+      PostOrVideoComment.findById(commentObjectId),
+      CommentReaction.findOne({ userId: userObjectId, commentId: commentObjectId })
     ]);
 
-    if (!user) {
-      return res.status(200).json({ status: false, message: "User does not found." });
-    }
+    if (!user) return res.status(200).json({ status: false, message: "User not found." });
+    if (!comment) return res.status(200).json({ status: false, message: "Comment not found." });
 
-    if (user.isBlock) {
-      return res.status(200).json({ status: false, message: "you are blocked by admin." });
-    }
+    let message = "";
+    let status = true;
 
-    if (!postOrVideoComment) {
-      return res.status(200).json({ status: false, message: "postOrVideoComment does not found." });
-    }
+    if (existingReaction) {
+      // If user clicks the same reaction, remove it (Unlike)
+      if (existingReaction.reactionType === reactionType) {
+        await CommentReaction.deleteOne({ _id: existingReaction._id });
 
-    if (alreadylikedPostOrVideoComment) {
-      await LikeHistoryOfpostOrvideoComment.deleteOne({
-        userId: user._id,
-        postOrvideoCommentId: postOrVideoComment._id,
-      });
+        // Decrement counts
+        const update = { $inc: { totalReactions: -1 } };
+        update.$inc[`reactionCounts.${reactionType}`] = -1;
+        await PostOrVideoComment.findByIdAndUpdate(commentObjectId, update);
 
-      return res.status(200).json({
-        status: true,
-        message: "The comment was marked with a dislike by the user.",
-        isLike: false,
-      });
-    } else {
-      console.log("else");
-
-      let post, video;
-      const likeHistoryOfpostOrvideoComment = new LikeHistoryOfpostOrvideoComment();
-      if (postOrVideoComment.postId !== null) {
-        post = await Post.findById(postOrVideoComment.postId);
-        likeHistoryOfpostOrvideoComment.postId = post?._id;
+        return res.status(200).json({ status: true, message: "Reaction removed.", reactionType: null });
       } else {
-        video = await Video.findById(postOrVideoComment.videoId);
-        likeHistoryOfpostOrvideoComment.videoId = video?._id;
+        // Change reaction type
+        const oldReaction = existingReaction.reactionType;
+        existingReaction.reactionType = reactionType;
+        await existingReaction.save();
+
+        // Update counts: decrement old, increment new
+        const update = { $inc: {} };
+        update.$inc[`reactionCounts.${oldReaction}`] = -1;
+        update.$inc[`reactionCounts.${reactionType}`] = 1;
+        await PostOrVideoComment.findByIdAndUpdate(commentObjectId, update);
+
+        message = "Reaction updated.";
       }
-
-      likeHistoryOfpostOrvideoComment.userId = user._id;
-      likeHistoryOfpostOrvideoComment.postOrvideoCommentId = postOrVideoComment._id;
-      await likeHistoryOfpostOrvideoComment.save();
-
-      return res.status(200).json({
-        status: true,
-        message: "The comment was marked with a like by the user.",
-        isLike: true,
+    } else {
+      // Add new reaction
+      const newReaction = new CommentReaction({
+        userId: userObjectId,
+        commentId: commentObjectId,
+        reactionType,
+        postId: comment.postId,
+        videoId: comment.videoId
       });
+      await newReaction.save();
+
+      // Increment counts
+      const update = { $inc: { totalReactions: 1 } };
+      update.$inc[`reactionCounts.${reactionType}`] = 1;
+      await PostOrVideoComment.findByIdAndUpdate(commentObjectId, update);
+
+      message = "Reaction added.";
+
+      // Send notification if not reacting to own comment
+      if (comment.userId.toString() !== userObjectId.toString()) {
+        const contentId = comment.postId || comment.videoId;
+        const targetPost = comment.postId ? await Post.findById(comment.postId).lean() : null;
+        const targetVideo = comment.videoId ? await Video.findById(comment.videoId).lean() : null;
+        const image = targetPost ? (targetPost.mainPostImage || "") : (targetVideo ? (targetVideo.videoImage || "") : "");
+        const uploaderId = comment.uploaderId || (targetPost ? targetPost.userId : (targetVideo ? targetVideo.userId : comment.userId));
+
+        sendReactionNotification(comment.userId, userObjectId, reactionType, image, contentId, commentObjectId, uploaderId);
+      }
     }
+
+    return res.status(200).json({ status: true, message, reactionType });
+
   } catch (error) {
-    console.log(error);
+    console.error("React Error:", error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
   }
 };
@@ -742,9 +955,12 @@ exports.deleteComment = async (req, res) => {
 //get all comments for particular video or post
 exports.getpostOrvideoComments = async (req, res) => {
   try {
-    if (!req.query.userId || !req.query.type) {
+    if (!req.query.type) {
       return res.status(200).json({ status: false, message: "Oops ! Invalid details." });
     }
+
+    const userId_raw = req.query.userId;
+    const userId = userId_raw && userId_raw.trim() !== "" ? new mongoose.Types.ObjectId(userId_raw) : null;
 
     if (req.query.type === "post") {
       if (!req.query.postId) {
@@ -753,7 +969,6 @@ exports.getpostOrvideoComments = async (req, res) => {
 
       let now = dayjs();
 
-      const userId = new mongoose.Types.ObjectId(req.query.userId);
       const postId = new mongoose.Types.ObjectId(req.query.postId);
 
       const [user, post, postOrVideoComment] = await Promise.all([
@@ -779,29 +994,23 @@ exports.getpostOrvideoComments = async (req, res) => {
           },
           {
             $lookup: {
-              from: "likehistoryofpostorvideocomments",
-              localField: "_id",
-              foreignField: "postOrvideoCommentId",
-              as: "totalLikes",
-            },
-          },
-          {
-            $lookup: {
-              from: "likehistoryofpostorvideocomments",
-              let: {
-                postOrvideoCommentId: "$_id",
-                userId: userId,
-              },
+              from: "commentreactions",
+              let: { commentId: "$_id", userId: userId },
               pipeline: [
                 {
                   $match: {
                     $expr: {
-                      $and: [{ $eq: ["$postOrvideoCommentId", "$$postOrvideoCommentId"] }, { $eq: ["$userId", "$$userId"] }],
+                      $and: [{ $eq: ["$commentId", "$$commentId"] }, { $eq: ["$userId", "$$userId"] }],
                     },
                   },
                 },
               ],
-              as: "likeHistory",
+              as: "userReaction",
+            },
+          },
+          {
+            $addFields: {
+              userReaction: { $arrayElemAt: ["$userReaction.reactionType", 0] },
             },
           },
           {
@@ -813,9 +1022,12 @@ exports.getpostOrvideoComments = async (req, res) => {
               isVerified: "$user.isVerified",
               commentText: 1,
               createdAt: 1,
-              replyTo: 1, // Project replyTo for threaded comments
-              totalLikes: { $size: "$totalLikes" },
-              isLike: { $cond: { if: { $gt: [{ $size: "$likeHistory" }, 0] }, then: true, else: false } },
+              replyTo: 1,
+              reactionCounts: 1,
+              totalReactions: 1,
+              linkMetadata: 1,
+              userReaction: { $ifNull: ["$userReaction", null] },
+              isLike: { $cond: { if: { $eq: ["$userReaction", "like"] }, then: true, else: false } },
               time: {
                 $let: {
                   vars: {
@@ -868,11 +1080,11 @@ exports.getpostOrvideoComments = async (req, res) => {
         ]),
       ]);
 
-      if (!user) {
+      if (userId && !user) {
         return res.status(200).json({ status: false, message: "User does not found." });
       }
 
-      if (user.isBlock) {
+      if (user && user.isBlock) {
         return res.status(200).json({ status: false, message: "you are blocked by the admin." });
       }
 
@@ -888,7 +1100,6 @@ exports.getpostOrvideoComments = async (req, res) => {
 
       let now = dayjs();
 
-      const userId = new mongoose.Types.ObjectId(req.query.userId);
       const videoId = new mongoose.Types.ObjectId(req.query.videoId);
 
       const [user, video, postOrVideoComment] = await Promise.all([
@@ -914,31 +1125,26 @@ exports.getpostOrvideoComments = async (req, res) => {
           },
           {
             $lookup: {
-              from: "likehistoryofpostorvideocomments",
-              localField: "_id",
-              foreignField: "postOrvideoCommentId",
-              as: "totalLikes",
-            },
-          },
-          {
-            $lookup: {
-              from: "likehistoryofpostorvideocomments",
-              let: {
-                postOrvideoCommentId: "$_id",
-                userId: userId,
-              },
+              from: "commentreactions",
+              let: { commentId: "$_id", userId: userId },
               pipeline: [
                 {
                   $match: {
                     $expr: {
-                      $and: [{ $eq: ["$postOrvideoCommentId", "$$postOrvideoCommentId"] }, { $eq: ["$userId", "$$userId"] }],
+                      $and: [{ $eq: ["$commentId", "$$commentId"] }, { $eq: ["$userId", "$$userId"] }],
                     },
                   },
                 },
               ],
-              as: "likeHistory",
+              as: "userReaction",
             },
           },
+          {
+            $addFields: {
+              userReaction: { $arrayElemAt: ["$userReaction.reactionType", 0] },
+            },
+          },
+
           {
             $project: {
               userId: "$user._id",
@@ -948,8 +1154,11 @@ exports.getpostOrvideoComments = async (req, res) => {
               commentText: 1,
               createdAt: 1,
               replyTo: 1,
-              totalLikes: { $size: "$totalLikes" },
-              isLike: { $cond: { if: { $gt: [{ $size: "$likeHistory" }, 0] }, then: true, else: false } },
+              reactionCounts: 1,
+              totalReactions: 1,
+              linkMetadata: 1,
+              userReaction: { $ifNull: ["$userReaction", null] },
+              isLike: { $cond: { if: { $eq: ["$userReaction", "like"] }, then: true, else: false } },
               time: {
                 $let: {
                   vars: {
@@ -1002,11 +1211,11 @@ exports.getpostOrvideoComments = async (req, res) => {
         ]),
       ]);
 
-      if (!user) {
+      if (userId && !user) {
         return res.status(200).json({ status: false, message: "User does not found." });
       }
 
-      if (user.isBlock) {
+      if (user && user.isBlock) {
         return res.status(200).json({ status: false, message: "you are blocked by the admin." });
       }
 
@@ -1020,6 +1229,52 @@ exports.getpostOrvideoComments = async (req, res) => {
     }
   } catch (error) {
     console.log(error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+
+// get users who reacted to a comment
+exports.getCommentReactors = async (req, res) => {
+  try {
+    if (!req.query.commentId) {
+      return res.status(200).json({ status: false, message: "commentId is required." });
+    }
+
+    const commentId = new mongoose.Types.ObjectId(req.query.commentId);
+    const reactionType = req.query.reactionType; // Optional: filter by "love", "haha", etc.
+
+    const matchQuery = { commentId };
+    if (reactionType && reactionType !== "all") {
+      matchQuery.reactionType = reactionType;
+    }
+
+    const reactors = await CommentReaction.aggregate([
+      { $match: matchQuery },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "_id",
+          as: "user",
+        },
+      },
+      { $unwind: "$user" },
+      {
+        $project: {
+          _id: 0,
+          reactionType: 1,
+          userId: "$user._id",
+          name: "$user.name",
+          userName: "$user.userName",
+          userImage: "$user.image",
+          isVerified: "$user.isVerified",
+        },
+      },
+    ]);
+
+    return res.status(200).json({ status: true, message: "Comment reactors fetched successfully.", reactors });
+  } catch (error) {
+    console.error("fetch reactors error:", error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
   }
 };
