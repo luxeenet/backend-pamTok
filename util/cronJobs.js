@@ -1,7 +1,10 @@
 const cron = require("node-cron");
 const Video = require("../models/video.model");
 const User = require("../models/user.model");
+const History = require("../models/history.model");
+const { HISTORY_TYPE } = require("../types/constant");
 const { sendNotification } = require("./notificationHelper");
+const { generateHistoryUniqueId } = require("./generateHistoryUniqueId");
 
 // Runs every minute
 const startCronJobs = () => {
@@ -27,8 +30,24 @@ const startCronJobs = () => {
                 battle.battleStatus = "ended";
                 await battle.save();
 
-                // Increment battlesWon for winner
-                await User.findByIdAndUpdate(winnerId, { $inc: { battlesWon: 1 } });
+                // Increment battlesWon for winner and transfer wager coins
+                const coinReward = (battle.wagerCoins || 0) * 2;
+                if (coinReward > 0) {
+                    await Promise.all([
+                        User.findByIdAndUpdate(winnerId, { $inc: { battlesWon: 1, coin: coinReward } }),
+                        History.create({
+                            userId: winnerId,
+                            coin: coinReward,
+                            type: HISTORY_TYPE.REEL_BATTLE_WIN,
+                            uniqueId: generateHistoryUniqueId(),
+                            videoId: battle._id,
+                            date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+                            reason: "Won Reel Battle"
+                        })
+                    ]);
+                } else {
+                    await User.findByIdAndUpdate(winnerId, { $inc: { battlesWon: 1 } });
+                }
 
                 // Notify Winner
                 const winnerUser = await User.findById(winnerId);
@@ -69,6 +88,28 @@ const startCronJobs = () => {
             }
         } catch (error) {
             console.error("[Reel Battle Cron Error]: ", error);
+        }
+    });
+
+    // Run every 30 minutes to sweep and predict user active times
+    cron.schedule("*/30 * * * *", async () => {
+        try {
+            console.log("[Cron] Running intelligent notification active time sweep...");
+            const { runIntelligentNotificationSweep } = require("../services/intelligentNotification.service");
+            await runIntelligentNotificationSweep();
+        } catch (error) {
+            console.error("[Intelligent Notification Cron Error]: ", error);
+        }
+    });
+
+    // Run database backup check every hour
+    cron.schedule("0 * * * *", async () => {
+        try {
+            console.log("[Backup Cron] Running smart database backup check...");
+            const backupService = require("../services/backup.service");
+            await backupService.runBackup();
+        } catch (error) {
+            console.error("[Backup Cron Error]:", error);
         }
     });
 };

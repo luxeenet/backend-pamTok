@@ -5,6 +5,7 @@ const fs = require("fs");
 const storageService = require("../../services/storage/StorageService");
 
 const { deleteFile } = require("../../util/deletefile");
+const { del } = require("../../services/redis.service");
 
 //get banner
 exports.getBanner = async (req, res) => {
@@ -32,6 +33,7 @@ exports.createBanner = async (req, res) => {
       banner.image = uploadResult.url;
     }
     await banner.save();
+    del("cache:/client/banner/getBanner").catch(() => {});
 
     return res.status(200).json({
       status: true,
@@ -68,6 +70,7 @@ exports.updateBanner = async (req, res) => {
     }
 
     await banner.save();
+    del("cache:/client/banner/getBanner").catch(() => {});
 
     return res.status(200).json({
       status: true,
@@ -98,6 +101,7 @@ exports.deleteBanner = async (req, res) => {
     }
 
     await banner.deleteOne();
+    del("cache:/client/banner/getBanner").catch(() => {});
 
     return res.status(200).json({
       status: true,
@@ -123,6 +127,7 @@ exports.isActive = async (req, res) => {
 
     banner.isActive = !banner.isActive;
     await banner.save();
+    del("cache:/client/banner/getBanner").catch(() => {});
 
     return res.status(200).json({
       status: true,

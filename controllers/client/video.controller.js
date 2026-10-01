@@ -1004,7 +1004,7 @@ exports.getAllVideos = async (req, res, next) => {
 
     // Helper function to select appropriate video quality with fallback
     const selectVideoQuality = (video, networkSpeed, dataSaver, force720pHD) => {
-      // 1. Data Saver Mode: Highest Priority (manual override to save data)
+      // 1. Data Saver Mode: Only low quality if explicitly requested
       if (dataSaver) {
         return {
           videoUrl: video.videoUrlLow || video.videoUrlMedium || video.videoUrl || video.videoUrl720p || "",
@@ -1013,78 +1013,28 @@ exports.getAllVideos = async (req, res, next) => {
         };
       }
 
-      // 2. Force HD Mode: Only if explicitly user-requested and automatic is false
-      if (force720pHD && !automatic && req.query.networkSpeed === undefined) {
-        return {
-          videoUrl: video.videoUrl720p || video.videoUrl || video.videoUrlMedium || video.videoUrlLow || "",
-          selectedQuality: video.videoUrl720p ? "720p" : (video.videoUrl ? "480p (fallback from 720p)" : (video.videoUrlMedium ? "360p (fallback from 720p)" : "240p (fallback from 720p)")),
-          reason: "force720pHD"
-        };
-      }
-
-      // Network Speed Based Selection with Fallback Chain
+      // 2. Default to 480p Quality (Backend Controlled)
       let selectedUrl = "";
       let quality = "";
-      let reason = networkSpeed || "default";
 
-      switch (networkSpeed) {
-        case "high":
-          // Try 720p → 480p → 360p → 240p
-          if (video.videoUrl720p) {
-            selectedUrl = video.videoUrl720p;
-            quality = "720p";
-          } else if (video.videoUrl) {
-            selectedUrl = video.videoUrl;
-            quality = "480p (fallback from 720p)";
-          } else if (video.videoUrlMedium) {
-            selectedUrl = video.videoUrlMedium;
-            quality = "360p (fallback from 720p)";
-          } else {
-            selectedUrl = video.videoUrlLow || "";
-            quality = "240p (fallback from 720p)";
-          }
-          break;
-
-        case "low":
-          // Try 360p → 240p → 480p → 720p
-          if (video.videoUrlMedium) {
-            selectedUrl = video.videoUrlMedium;
-            quality = "360p";
-          } else if (video.videoUrlLow) {
-            selectedUrl = video.videoUrlLow;
-            quality = "240p (fallback from 360p)";
-          } else if (video.videoUrl) {
-            selectedUrl = video.videoUrl;
-            quality = "480p (fallback from 360p)";
-          } else {
-            selectedUrl = video.videoUrl720p || "";
-            quality = "720p (fallback from 360p)";
-          }
-          break;
-
-        case "medium":
-        default:
-          // Try 480p → 360p → 720p → 240p (default behavior)
-          if (video.videoUrl) {
-            selectedUrl = video.videoUrl;
-            quality = "480p";
-          } else if (video.videoUrlMedium) {
-            selectedUrl = video.videoUrlMedium;
-            quality = "360p (fallback from 480p)";
-          } else if (video.videoUrl720p) {
-            selectedUrl = video.videoUrl720p;
-            quality = "720p (fallback from 480p)";
-          } else {
-            selectedUrl = video.videoUrlLow || "";
-            quality = "240p (fallback from 480p)";
-          }
-          break;
+      if (video.videoUrl) {
+        selectedUrl = video.videoUrl;
+        quality = "480p";
+      } else if (video.videoUrl720p) {
+        selectedUrl = video.videoUrl720p;
+        quality = "720p";
+      } else if (video.videoUrlMedium) {
+        selectedUrl = video.videoUrlMedium;
+        quality = "360p";
+      } else {
+        selectedUrl = video.videoUrlLow || "";
+        quality = "240p";
       }
 
       return {
         videoUrl: selectedUrl,
         selectedQuality: quality,
-        reason: reason
+        reason: "default480pBackend"
       };
     };
 
@@ -1237,9 +1187,8 @@ exports.getAllVideos = async (req, res, next) => {
     }
 
     if (isPlaylist) {
-      // Home Feed: Exclude Video Reels. Return only Normal horizontal videos/posts (isReel: false) OR image carousels.
-      matchCondition.$and = matchCondition.$and || [];
-      matchCondition.$and.push({ $or: [{ isReel: false }, { type: "image_carousel" }] });
+      // Home Feed: Include all content types (reels, horizontal videos, posts, carousels, polls).
+      // Note: No restriction on isReel so reels can also load in home page.
     } else {
       // Reels Feed: Only vertical video Reels. Exclude horizontal posts/videos and exclude image carousels.
       matchCondition.isReel = true;

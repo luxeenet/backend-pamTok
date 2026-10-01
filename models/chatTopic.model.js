@@ -8,6 +8,15 @@ const chatTopicSchema = new mongoose.Schema(
     isAccepted: { type: Boolean, default: false },
     isDeletedBySender: { type: Boolean, default: false },
     isDeletedByReceiver: { type: Boolean, default: false },
+
+    // --- MONETIZATION TRACKING ---
+    isUnlockedBySender: { type: Boolean, default: false },
+    isUnlockedByReceiver: { type: Boolean, default: false },
+    unlockedUntilBySender: { type: Date, default: null },
+    unlockedUntilByReceiver: { type: Date, default: null },
+    senderMessageCount: { type: Number, default: 0 },
+    receiverMessageCount: { type: Number, default: 0 },
+    lastMessageTime: { type: Date, default: Date.now },
   },
   {
     timestamps: true,

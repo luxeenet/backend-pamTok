@@ -3,6 +3,8 @@ const WithDrawRequest = require("../../models/withDrawRequest.model");
 //import model
 const User = require("../../models/user.model");
 const History = require("../../models/history.model");
+const Currency = require("../../models/currency.model");
+const Setting = require("../../models/setting.model");
 
 //mongoose
 const mongoose = require("mongoose");
@@ -20,14 +22,55 @@ exports.coinToAmount = async (req, res) => {
       return res.status(200).json({ status: false, message: "Oops ! Invalid details." });
     }
 
-    if (!settingJSON) {
+    const coin = Number(req.query.coin);
+    let currencySymbol = "$";
+    let currencyCode = "USD";
+    let exchangeRate = 1;
+
+    // Get user's currency if userId is provided
+    if (req.query.userId && mongoose.Types.ObjectId.isValid(req.query.userId)) {
+      const user = await User.findById(req.query.userId);
+      if (user && user.country) {
+        const currency = await Currency.findOne({
+          $or: [{ name: new RegExp(`^${user.country}$`, "i") }, { countryCode: new RegExp(`^${user.country}$`, "i") }],
+        });
+        if (currency) {
+          currencySymbol = currency.symbol;
+          currencyCode = currency.currencyCode;
+          exchangeRate = currency.exchangeRate || 1;
+        }
+      }
+    }
+
+    const setting = global.settingJSON && Object.keys(global.settingJSON).length > 0 ? global.settingJSON : await Setting.findOne().sort({ createdAt: -1 });
+    if (!setting) {
       return res.status(200).json({ status: false, message: "Setting does not found." });
     }
 
-    const coin = Number(req.query.coin);
-    const amount = parseFloat(coin / settingJSON.minCoinForCashOut).toFixed(2);
+    // Default to setting currency if user currency wasn't found
+    if (exchangeRate === 1 && setting.currency) {
+      currencySymbol = setting.currency.symbol || currencySymbol;
+      currencyCode = setting.currency.currencyCode || currencyCode;
+      exchangeRate = setting.currency.exchangeRate || 1;
+    }
 
-    return res.status(200).json({ status: false, message: "The Coin converted to the amount.", data: amount });
+    let amount = 0;
+    // Prioritize withdrawalRatioCoin over minCoinForCashOut
+    if (setting.withdrawalRatioCoin > 0 && setting.withdrawalRatioAmount > 0) {
+      amount = parseFloat((coin / setting.withdrawalRatioCoin) * setting.withdrawalRatioAmount * exchangeRate).toFixed(2);
+    } else {
+      amount = parseFloat((coin / (setting.minCoinForCashOut || 1)) * exchangeRate).toFixed(2);
+    }
+
+    return res.status(200).json({
+      status: true,
+      message: "The Coin converted to the amount.",
+      data: {
+        amount: amount,
+        currencySymbol: currencySymbol,
+        currencyCode: currencyCode,
+      },
+    });
   } catch (error) {
     console.log(error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
@@ -55,7 +98,7 @@ exports.createWithdrawRequest = async (req, res) => {
       return res.status(200).json({ status: false, message: "you are blocked by admin!" });
     }
 
-    if (!settingJSON) {
+    if (!global.settingJSON) {
       return res.status(200).json({ status: false, message: "Setting does not found." });
     }
 
@@ -63,11 +106,26 @@ exports.createWithdrawRequest = async (req, res) => {
       return res.status(200).json({ status: false, message: "The user does not have sufficient funds to make the withdrawal." });
     }
 
-    if (coin < settingJSON.minWithdrawalRequestedCoin) {
+    if (coin < global.settingJSON.minWithdrawalRequestedCoin) {
       return res.status(200).json({ status: false, message: "Oops ! withdrawal requested coin must be greater than specified by the admin." });
     }
 
-    const withdrawalAmount = parseFloat(coin / settingJSON.minCoinForCashOut).toFixed(2);
+    let exchangeRate = 1;
+    if (user.country) {
+      const currency = await Currency.findOne({
+        $or: [{ name: new RegExp(`^${user.country}$`, "i") }, { countryCode: new RegExp(`^${user.country}$`, "i") }],
+      });
+      if (currency) {
+        exchangeRate = currency.exchangeRate || 1;
+      }
+    }
+
+    let withdrawalAmount = 0;
+    if (global.settingJSON.withdrawalRatioCoin > 0 && global.settingJSON.withdrawalRatioAmount > 0) {
+      withdrawalAmount = parseFloat((coin / global.settingJSON.withdrawalRatioCoin) * global.settingJSON.withdrawalRatioAmount * exchangeRate).toFixed(2);
+    } else {
+      withdrawalAmount = parseFloat((coin / (global.settingJSON.minCoinForCashOut || 1)) * exchangeRate).toFixed(2);
+    }
 
     const [pendingExistRequest, declinedExistRequest] = await Promise.all([WithDrawRequest.findOne({ userId: user._id, status: 1 }), WithDrawRequest.findOne({ userId: user._id, status: 3 })]);
 

@@ -28,6 +28,9 @@ const livevideo = require("./livevideo.route");
 const ad = require("./ad.route");
 const adminVersion = require("./adminVersion.route");
 const notification = require("./notification.route");
+const liveUser = require("./liveUser.route");
+const feedback = require("./feedback.route");
+const interestCategory = require("./interestCategory.route");
 
 //exports admin's route.js
 route.use("/admin", admin);
@@ -55,5 +58,8 @@ route.use("/livevideo", livevideo);
 route.use("/ad", ad);
 route.use("/version", adminVersion);
 route.use("/notification", notification);
+route.use("/liveUser", liveUser);
+route.use("/feedback", feedback);
+route.use("/interestCategory", interestCategory);
 
 module.exports = route;

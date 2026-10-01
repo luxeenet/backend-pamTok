@@ -17,6 +17,9 @@ const quickLoginMiddleware = require("../../middleware/quickLogin.middleware");
 //check the user is exists or not with loginType 3 quick(identity)
 route.post("/checkUser", checkAccessWithSecretKey(), UserController.checkUser);
 
+//check if userName exists
+route.get("/checkUsername", checkAccessWithSecretKey(), UserController.checkUsername);
+
 //user login or sign up
 //user login or sign up
 route.post("/loginOrSignUp", checkAccessWithSecretKey(), UserController.loginOrSignUp);
@@ -44,7 +47,10 @@ route.patch("/regenerateRecoveryKey", checkAccessWithSecretKey(), quickLoginMidd
 
 
 //update profile of the user
-route.patch("/update", checkAccessWithSecretKey(), upload.single("image"), UserController.update);
+route.patch("/update", checkAccessWithSecretKey(), upload.fields([{ name: "image", maxCount: 1 }, { name: "coverImage", maxCount: 1 }]), UserController.update);
+
+//update chat monetization settings
+route.put("/updateChatSettings", checkAccessWithSecretKey(), UserController.updateChatSettings);
 
 //get user profile who login
 route.get("/getProfile", checkAccessWithSecretKey(), UserController.getProfile);
@@ -54,6 +60,9 @@ route.get("/getUserProfile", checkAccessWithSecretKey(), UserController.getUserP
 
 //get user's coin
 route.get("/getUserCoin", checkAccessWithSecretKey(), UserController.getUserCoin);
+
+//get recommended profiles (horizontal list)
+route.get("/getRecommendationList", checkAccessWithSecretKey(), UserController.getRecommendationList);
 
 //get all reveived gift by user
 route.get("/receviedGiftByUser", checkAccessWithSecretKey(), UserController.receviedGiftByUser);
@@ -78,5 +87,11 @@ route.post("/save-live", checkAccessWithSecretKey(), UserController.saveLive);
 
 //delete saved live
 route.post("/delete-saved-live", checkAccessWithSecretKey(), UserController.deleteSavedLive);
+
+// ─── Feed Preference ─────────────────────────────────────────────────────────
+// GET  /client/user/feedPreference?userId=... → returns preference + time stats
+route.get("/feedPreference", checkAccessWithSecretKey(), UserController.getFeedPreference);
+// POST /client/user/feedPreference { userId, preference?, reelsSeconds?, homeSeconds? }
+route.post("/feedPreference", checkAccessWithSecretKey(), UserController.updateFeedPreference);
 
 module.exports = route;

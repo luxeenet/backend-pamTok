@@ -64,6 +64,14 @@ class StorageService {
     getPublicUrl(key) {
         return this.provider.getPublicUrl(key);
     }
+
+    getOptimizedImageUrl(key, options) {
+        return this.provider.getOptimizedImageUrl(key, options);
+    }
+
+    getOptimizedVideoUrl(key, options) {
+        return this.provider.getOptimizedVideoUrl(key, options);
+    }
 }
 
 // Singleton instance

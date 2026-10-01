@@ -25,7 +25,10 @@ const ChatRequestTopic = require("../../models/chatRequestTopic.model");
 const ChatRequest = require("../../models/chatRequest.model");
 const ProfileView = require("../../models/profileView.model");
 const mongoose = require("mongoose");
+const ReferralClick = require("../../models/referralClick.model");
 const fs = require("fs");
+const path = require("path");
+const ffmpeg = require("fluent-ffmpeg");
 const Cryptr = require("cryptr");
 const cryptr = new Cryptr("myTotallySecretKey");
 
@@ -36,13 +39,73 @@ const { deleteFile } = require("../../util/deletefile");
 const { generateUniqueId } = require("../../util/generateUniqueId");
 const { generateHistoryUniqueId } = require("../../util/generateHistoryUniqueId");
 const admin = require("../../util/privateKey");
+const ModerationService = require("../../services/moderation.service");
 
 const userFunction = async (user, data_) => {
   const data = data_.body;
   const file = data_.file;
 
   user.name = data?.name ? data?.name?.trim() : user.name;
-  user.userName = data?.userName ? data?.userName?.trim() : user.userName;
+
+  // Enforce unique username on creation
+  let baseUserName = data?.userName ? data.userName.trim() : "";
+  if (!baseUserName && data?.email) {
+    baseUserName = data.email.split("@")[0];
+  }
+  if (!baseUserName && data?.name) {
+    baseUserName = data.name.trim();
+  }
+  if (!baseUserName) {
+    baseUserName = "user";
+  }
+
+  // Clean username: remove spaces, dots and special characters, keep only alphanumerics and underscores
+  baseUserName = baseUserName.replace(/[^a-zA-Z0-9_]/g, "").toLowerCase();
+  // Strip leading underscores
+  baseUserName = baseUserName.replace(/^_+/, "");
+  // Strip trailing underscores
+  baseUserName = baseUserName.replace(/_+$/, "");
+  // Replace consecutive underscores with a single underscore
+  baseUserName = baseUserName.replace(/__+/g, "_");
+  if (!baseUserName) {
+    baseUserName = "user";
+  }
+
+  const isNewRecord = user.isNew || !user.userName;
+  if (isNewRecord) {
+    let candidate = baseUserName;
+    let exists = await User.findOne({ userName: candidate });
+    if (exists) {
+      let unique = false;
+      let attempts = 0;
+      while (!unique && attempts < 100) {
+        attempts++;
+        const suffix = Math.floor(10 + Math.random() * 90); // 2-digit suffix (10-99)
+        const checkName = `${candidate}${suffix}`;
+        const checkExists = await User.findOne({ userName: checkName });
+        if (!checkExists) {
+          candidate = checkName;
+          unique = true;
+        }
+      }
+      if (!unique) {
+        candidate = `${candidate}${Date.now()}`;
+      }
+    }
+    user.userName = candidate;
+  } else {
+    if (data?.userName && data.userName.trim() !== user.userName) {
+      const cleanInput = data.userName.trim().toLowerCase();
+      const usernameRegex = /^[a-zA-Z0-9]+(_[a-zA-Z0-9]+)*$/;
+      if (usernameRegex.test(cleanInput)) {
+        const checkExists = await User.findOne({ userName: cleanInput, _id: { $ne: user._id } });
+        if (!checkExists) {
+          user.userName = cleanInput;
+        }
+      }
+    }
+  }
+
   user.gender = data?.gender ? data?.gender?.toLowerCase().trim() : user.gender;
   user.bio = data?.bio ? data?.bio?.trim() : user.bio;
   user.age = data?.age ? data?.age : user.age;
@@ -221,6 +284,29 @@ exports.loginOrSignUp = async (req, res) => {
       newUser.loginType = loginType;
       newUser.identity = identity;
 
+      // Handle referral linking (Direct Numeric uniqueId or fallback Hex ID)
+      let inviter = null;
+      if (req.body.referredBy) {
+        inviter = await User.findOne({ uniqueId: req.body.referredBy });
+        if (!inviter && mongoose.Types.ObjectId.isValid(req.body.referredBy)) {
+          inviter = await User.findById(req.body.referredBy);
+        }
+      }
+
+      // If no direct referral, perform deferred deep link fingerprint matching (IP + User-Agent within last hour)
+      if (!inviter) {
+        const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress;
+        const userAgent = req.headers["user-agent"] || "";
+        const clickMatch = await ReferralClick.findOne({ ipAddress: ip, userAgent: userAgent }).sort({ createdAt: -1 });
+        if (clickMatch) {
+          newUser.referredBy = clickMatch.inviterId;
+          console.log(`Deferred deep link match found! Referred by: ${clickMatch.inviterId}`);
+        }
+      } else {
+        newUser.referredBy = inviter._id;
+        console.log(`User linked as referred by: ${inviter._id} (${inviter.uniqueId})`);
+      }
+
       const savedUser = await userFunction(newUser, req);
 
       await History.create({
@@ -365,39 +451,126 @@ exports.regenerateRecoveryKey = async (req, res) => {
   }
 };
 
+const optimizeProfileImage = async (file) => {
+  if (!file || !file.path) return null;
+  const originalPath = file.path;
+  const timestamp = Date.now();
+  const optimizedFileName = `storage/opt_user_${timestamp}_${Math.floor(Math.random() * 1000)}.jpg`;
+  const optimizedPath = path.resolve(optimizedFileName);
+
+  try {
+    await new Promise((resolve, reject) => {
+      ffmpeg(originalPath)
+        .outputOptions(["-vf scale='min(720,iw)':-2", "-q:v 8"]) // scale max 720px, quality ~50-60%
+        .on("end", resolve)
+        .on("error", reject)
+        .save(optimizedPath);
+    });
+
+    // Delete original file from local temp folder after successful optimization
+    if (fs.existsSync(originalPath)) {
+      fs.unlinkSync(originalPath);
+    }
+
+    return {
+      path: optimizedPath,
+      filename: path.basename(optimizedFileName),
+      mimetype: "image/jpeg"
+    };
+  } catch (err) {
+    console.error("Image optimization failed, falling back to original file:", err);
+    return file;
+  }
+};
+
 exports.update = async (req, res) => {
   try {
+    const cleanUploadedFiles = () => {
+      if (req.files) {
+        if (req.files.image && req.files.image[0]) {
+          try { if (fs.existsSync(req.files.image[0].path)) fs.unlinkSync(req.files.image[0].path); } catch (e) { }
+        }
+        if (req.files.coverImage && req.files.coverImage[0]) {
+          try { if (fs.existsSync(req.files.coverImage[0].path)) fs.unlinkSync(req.files.coverImage[0].path); } catch (e) { }
+        }
+      }
+    };
+
     if (!req.query.userId) {
-      if (req.file) deleteFile(req.file);
+      cleanUploadedFiles();
       return res.status(200).json({ status: false, message: "Oops ! Invalid details!" });
     }
 
     const user = await User.findOne({ _id: req.query.userId });
     if (!user) {
-      if (req.file) deleteFile(req.file);
+      cleanUploadedFiles();
       return res.status(200).json({ status: false, message: "User does not found." });
     }
 
     if (user.isBlock) {
-      if (req.file) deleteFile(req.file);
+      cleanUploadedFiles();
       return res.status(200).json({ status: false, message: "you are blocked by the admin." });
     }
 
-    if (req?.file) {
+    // Avatar image
+    if (req.files && req.files.image && req.files.image[0]) {
+      const isNSFW = await ModerationService.moderateImage(req.files.image[0].path);
+      if (isNSFW) {
+        cleanUploadedFiles();
+        return res.status(200).json({ status: false, message: "Sensitive content detected in profile image. Please choose another image." });
+      }
       if (user.image && !user.image.includes("male.png") && !user.image.includes("female.png")) {
         await storageService.deleteFile(user.image);
       }
-      const uploadResult = await storageService.uploadFile(req.file, "users");
+      const optimizedFile = await optimizeProfileImage(req.files.image[0]);
+      const uploadResult = await storageService.uploadFile(optimizedFile, "users");
       user.image = uploadResult.url;
     }
 
+    // Background cover image
+    if (req.files && req.files.coverImage && req.files.coverImage[0]) {
+      const isNSFW = await ModerationService.moderateImage(req.files.coverImage[0].path);
+      if (isNSFW) {
+        cleanUploadedFiles();
+        return res.status(200).json({ status: false, message: "Sensitive content detected in cover image. Please choose another image." });
+      }
+      if (user.coverImage) {
+        await storageService.deleteFile(user.coverImage);
+      }
+      const optimizedFile = await optimizeProfileImage(req.files.coverImage[0]);
+      const uploadResult = await storageService.uploadFile(optimizedFile, "users");
+      user.coverImage = uploadResult.url;
+    }
+
     user.name = req.body.name ? req.body.name : user.name;
-    user.userName = req.body.userName ? req.body.userName : user.userName;
+    if (req.body.userName && req.body.userName.trim() !== user.userName) {
+      const trimmedUsername = req.body.userName.trim().toLowerCase();
+      const usernameRegex = /^[a-zA-Z0-9]+(_[a-zA-Z0-9]+)*$/;
+      if (!usernameRegex.test(trimmedUsername)) {
+        if (req.file) deleteFile(req.file);
+        return res.status(200).json({ status: false, message: "Username can only contain letters, numbers, and underscores in the middle (e.g. user_name)." });
+      }
+      const exists = await User.findOne({ userName: trimmedUsername, _id: { $ne: user._id } });
+      if (exists) {
+        if (req.file) deleteFile(req.file);
+        return res.status(200).json({ status: false, message: "Username is already taken." });
+      }
+      user.userName = trimmedUsername;
+    }
     user.mobileNumber = req.body.mobileNumber ? req.body.mobileNumber : user.mobileNumber;
     user.gender = req.body.gender ? req.body.gender?.toLowerCase()?.trim() : user.gender;
     user.bio = req.body.bio ? req.body.bio : user.bio;
     user.countryFlagImage = req.body.countryFlagImage ? req.body.countryFlagImage : user.countryFlagImage;
     user.country = req.body.country ? req.body.country : user.country;
+
+    // Social Links
+    if (req.body.socialLinks) {
+      const links = typeof req.body.socialLinks === 'string' ? JSON.parse(req.body.socialLinks) : req.body.socialLinks;
+      user.socialLinks = {
+        ...user.socialLinks.toObject(),
+        ...links
+      };
+    }
 
     // Video quality preference
     if (req.body.force720pHD !== undefined) {
@@ -416,11 +589,24 @@ exports.update = async (req, res) => {
 
 exports.getProfile = async (req, res) => {
   try {
-    if (!req.query.userId) {
+    if (!req.query.userId && !req.query.userName) {
       return res.status(200).json({ status: false, message: "Oops ! Invalid details!" });
     }
 
-    const user = await User.findOne({ _id: req.query.userId }).lean();
+    let query = {};
+    if (req.query.userId) {
+      query._id = req.query.userId;
+    } else {
+      const usernameParam = req.query.userName.trim();
+      const withAt = usernameParam.startsWith('@') ? usernameParam : `@${usernameParam}`;
+      const withoutAt = usernameParam.startsWith('@') ? usernameParam.substring(1) : usernameParam;
+      query.$or = [
+        { userName: { $regex: new RegExp(`^${withAt}$`, 'i') } },
+        { userName: { $regex: new RegExp(`^${withoutAt}$`, 'i') } }
+      ];
+    }
+
+    const user = await User.findOne(query).lean();
     if (!user) {
       return res.status(200).json({ status: false, message: "User does not found!" });
     }
@@ -429,7 +615,8 @@ exports.getProfile = async (req, res) => {
       return res.status(200).json({ status: false, message: "you are blocked by the admin." });
     }
 
-    const shareLink = (global.settingJSON.deepLinkBaseUrl || "https://links.pamtok.com") + "/u/" + user._id;
+    const base = (global.settingJSON && global.settingJSON.deepLinkBaseUrl) || "https://pamtok.com";
+    const shareLink = user.userName ? `${base}/@${user.userName}` : `${base}/u/${user._id}`;
     const qrCode = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(shareLink)}`;
 
     return res.status(200).json({
@@ -449,16 +636,17 @@ exports.getProfile = async (req, res) => {
 
 exports.getUserProfile = async (req, res, next) => {
   try {
-    if (!req.query.userId || !req.query.toUserId) {
-      return res.status(200).json({ status: false, message: "Oops ! Invalid details!" });
+    if (!req.query.toUserId) {
+      return res.status(200).json({ status: false, message: "toUserId is required." });
     }
 
-    const userId = new mongoose.Types.ObjectId(req.query.userId);
+    const userId_raw = req.query.userId;
+    const userId = userId_raw && userId_raw.trim() !== "" ? new mongoose.Types.ObjectId(userId_raw) : null;
     const userIdOfPostOrVideo = new mongoose.Types.ObjectId(req.query.toUserId);
 
     const [user, isFollow, totalFollowers, totalFollowing, totalLikesOfVideoPost, video, post] = await Promise.all([
       User.findOne({ _id: userIdOfPostOrVideo }).lean(),
-      FollowerFollowing.findOne({ fromUserId: userId, toUserId: userIdOfPostOrVideo }).lean(),
+      userId ? FollowerFollowing.findOne({ fromUserId: userId, toUserId: userIdOfPostOrVideo }).lean() : null,
       FollowerFollowing.countDocuments({ toUserId: userIdOfPostOrVideo }),
       FollowerFollowing.countDocuments({ fromUserId: userIdOfPostOrVideo }),
       LikeHistoryOfPostOrVideo.countDocuments({ uploaderId: userIdOfPostOrVideo }),
@@ -466,7 +654,8 @@ exports.getUserProfile = async (req, res, next) => {
       Post.find({ userId: userIdOfPostOrVideo }),
     ]);
 
-    const shareLink = (global.settingJSON.deepLinkBaseUrl || "https://links.pamtok.com") + "/u/" + user._id;
+    const base = (global.settingJSON && global.settingJSON.deepLinkBaseUrl) || "https://pamtok.com";
+    const shareLink = user.userName ? `${base}/@${user.userName}` : `${base}/u/${user._id}`;
     const qrCode = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(shareLink)}`;
 
     const userProfileData = {
@@ -474,15 +663,19 @@ exports.getUserProfile = async (req, res, next) => {
         name: user.name,
         userName: user.userName,
         gender: user.gender,
+        bio: user.bio,
         image: user.image,
+        coverImage: user.coverImage || "",
         countryFlagImage: user.countryFlagImage,
         country: user.country,
         isVerified: user.isVerified,
         isFollow: !!isFollow,
         isFake: user.isFake,
         totalViews: user.totalViews,
+        adRevenue: user.adRevenue || 0,
         shareLink: shareLink,
-        qrCode: qrCode
+        qrCode: qrCode,
+        socialLinks: user.socialLinks || {}
       },
       totalFollowers,
       totalFollowing,
@@ -500,7 +693,7 @@ exports.getUserProfile = async (req, res, next) => {
     }
 
     // --- ANALYTICS: Record Profile View ---
-    if (userId.toString() !== userIdOfPostOrVideo.toString()) {
+    if (userId && userId.toString() !== userIdOfPostOrVideo.toString()) {
       const viewer = await User.findById(userId);
       await ProfileView.create({
         userId: userId,
@@ -950,3 +1143,185 @@ exports.deleteSavedLive = async (req, res) => {
     return res.status(500).json({ status: false, error: error.message || "Internal Server Error" });
   }
 };
+
+// update chat monetization settings (unlock price and message limit)
+exports.updateChatSettings = async (req, res) => {
+  try {
+    if (!req.query.userId) {
+      return res.status(200).json({ status: false, message: "userId must be required." });
+    }
+
+    const user = await User.findById(req.query.userId);
+    if (!user) {
+      return res.status(200).json({ status: false, message: "User not found." });
+    }
+
+    if (req.body.chatUnlockPrice !== undefined) {
+      user.chatUnlockPrice = Number(req.body.chatUnlockPrice);
+    }
+    if (req.body.chatMessageLimit !== undefined) {
+      user.chatMessageLimit = Number(req.body.chatMessageLimit);
+    }
+
+    await user.save();
+
+    return res.status(200).json({
+      status: true,
+      message: "Chat settings updated successfully.",
+      user: {
+        chatUnlockPrice: user.chatUnlockPrice,
+        chatMessageLimit: user.chatMessageLimit,
+      },
+    });
+  } catch (error) {
+    console.log(error);
+    return res.status(500).json({ status: false, error: error.message || "Internal Server Error" });
+  }
+};
+exports.getRecommendationList = async (req, res) => {
+  try {
+    const userId_raw = req.query.userId;
+    const userId = userId_raw && userId_raw.trim() !== "" ? new mongoose.Types.ObjectId(userId_raw) : null;
+    const page = req.query.page ? parseInt(req.query.page) : 1;
+    const limit = req.query.limit ? parseInt(req.query.limit) : 10;
+    const lat = req.query.lat;
+    const long = req.query.long;
+
+    if (!userId) {
+      return res.status(200).json({ status: false, message: "userId is required." });
+    }
+
+    const user = await User.findById(userId).lean();
+    if (!user) {
+      return res.status(200).json({ status: false, message: "User not found." });
+    }
+
+    const followingList = await FollowerFollowing.find({ fromUserId: userId }).distinct("toUserId");
+
+    const coords = (lat && long) ? { lat, long } : null;
+
+    const data = await RecommendationService.getPaginatedRecommendations(
+      userId.toString(),
+      followingList,
+      page,
+      limit,
+      coords
+    );
+
+    return res.status(200).json({
+      status: true,
+      message: "Recommendations retrieved successfully.",
+      ...data
+    });
+  } catch (error) {
+    console.error("Error in getRecommendationList:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+
+// ─── Feed Preference ──────────────────────────────────────────────────────────
+
+/**
+ * GET /client/user/feedPreference?userId=...
+ * Returns the user's current preferred landing page and accumulated time data.
+ * Response: { preference: "reels"|"home", reelsSeconds, homeSeconds }
+ */
+exports.getFeedPreference = async (req, res) => {
+  try {
+    const userId = req.query.userId;
+    if (!userId) return res.status(200).json({ status: false, message: "userId is required." });
+
+    const user = await User.findById(userId).lean();
+    if (!user) return res.status(200).json({ status: false, message: "User not found." });
+
+    const reelsSeconds = user.feedTimeReels || 0;
+    const homeSeconds = user.feedTimeHome || 0;
+
+    // Auto-derive preference from time spent (server is the authority)
+    const autoPreference = reelsSeconds >= homeSeconds ? "reels" : "home";
+    const preference = user.feedPreference || autoPreference;
+
+    return res.status(200).json({
+      status: true,
+      preference,
+      reelsSeconds,
+      homeSeconds,
+    });
+  } catch (error) {
+    console.error("getFeedPreference error:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+
+/**
+ * POST /client/user/feedPreference
+ * Body: { userId, preference?, reelsSeconds?, homeSeconds? }
+ * - preference: explicit override ("reels" | "home"), optional
+ * - reelsSeconds / homeSeconds: additional seconds to ADD to the running total
+ * Returns updated { preference, reelsSeconds, homeSeconds }
+ */
+exports.updateFeedPreference = async (req, res) => {
+  try {
+    const { userId, preference, reelsSeconds = 0, homeSeconds = 0 } = req.body;
+    if (!userId) return res.status(200).json({ status: false, message: "userId is required." });
+
+    const user = await User.findById(userId);
+    if (!user) return res.status(200).json({ status: false, message: "User not found." });
+
+    // Accumulate time
+    user.feedTimeReels = (user.feedTimeReels || 0) + Number(reelsSeconds);
+    user.feedTimeHome = (user.feedTimeHome || 0) + Number(homeSeconds);
+
+    // Explicit preference override wins; otherwise auto-compute from time
+    if (preference && ["reels", "home"].includes(preference)) {
+      user.feedPreference = preference;
+    } else {
+      user.feedPreference = user.feedTimeReels >= user.feedTimeHome ? "reels" : "home";
+    }
+
+    await user.save();
+
+    return res.status(200).json({
+      status: true,
+      preference: user.feedPreference,
+      reelsSeconds: user.feedTimeReels,
+      homeSeconds: user.feedTimeHome,
+    });
+  } catch (error) {
+    console.error("updateFeedPreference error:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+
+exports.checkUsername = async (req, res) => {
+  try {
+    const { username, userId } = req.query;
+    if (!username) {
+      return res.status(200).json({ status: false, message: "Username is required." });
+    }
+
+    const trimmedUsername = username.trim().toLowerCase();
+    
+    // Regexp: only alphanumeric and underscores in the middle (no start/end underscores, no special characters, no consecutive underscores)
+    const usernameRegex = /^[a-zA-Z0-9]+(_[a-zA-Z0-9]+)*$/;
+    if (!usernameRegex.test(trimmedUsername)) {
+      return res.status(200).json({ status: false, message: "Username can only contain letters, numbers, and underscores in the middle (e.g. user_name)." });
+    }
+
+    const query = { userName: trimmedUsername };
+    if (userId) {
+      query._id = { $ne: new mongoose.Types.ObjectId(userId) };
+    }
+
+    const exists = await User.findOne(query);
+    if (exists) {
+      return res.status(200).json({ status: false, message: "Username is already taken." });
+    } else {
+      return res.status(200).json({ status: true, message: "Username is available." });
+    }
+  } catch (error) {
+    console.error("checkUsername Error:", error);
+    return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
+  }
+};
+

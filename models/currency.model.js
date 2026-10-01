@@ -7,6 +7,7 @@ const currencySchema = new mongoose.Schema(
     countryCode: { type: String, default: "" },
     currencyCode: { type: String, default: "" },
     isDefault: { type: Boolean, default: false },
+    exchangeRate: { type: Number, default: 1 },
   },
   {
     timestamps: true,

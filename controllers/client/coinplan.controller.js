@@ -3,6 +3,8 @@ const CoinPlan = require("../../models/coinplan.model");
 //import models
 const User = require("../../models/user.model");
 const History = require("../../models/history.model");
+const Currency = require("../../models/currency.model");
+const Setting = require("../../models/setting.model");
 
 //mongoose
 const mongoose = require("mongoose");
@@ -15,12 +17,36 @@ exports.getCoinplan = async (req, res) => {
   try {
     const coinPlan = await CoinPlan.find({ isActive: true }).sort({ coin: 1, amount: 1 });
 
+    /*
+    // COMMENTED OUT FOR FUTURE USE: Dynamic currency conversion
+    // Google/Apple handle local pricing during purchase, so we return raw data for now.
+    
+    let currencySymbol = "$";
+    let currencyCode = "USD";
+    let exchangeRate = 1;
+
+    if (req.query.userId && mongoose.Types.ObjectId.isValid(req.query.userId)) {
+      const user = await User.findById(req.query.userId);
+      if (user && user.country) {
+        const currency = await Currency.findOne({
+          $or: [{ name: new RegExp(`^${user.country}$`, "i") }, { countryCode: new RegExp(`^${user.country}$`, "i") }],
+        });
+        if (currency) {
+          currencySymbol = currency.symbol;
+          currencyCode = currency.currencyCode;
+          exchangeRate = currency.exchangeRate || 1;
+        }
+      }
+    }
+    // Logic to map amounts with exchangeRate would go here
+    */
+
     return res.status(200).json({
       status: true,
       message: "Retrive CoinPlan Successfully",
       data: coinPlan,
     });
-  } catch {
+  } catch (error) {
     console.error(error);
     return res.status(500).json({ status: false, error: error.message || "Internal Server error" });
   }
@@ -70,6 +96,34 @@ exports.createHistory = async (req, res) => {
         date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
       }),
     ]);
+
+    // Process referral bonus (20%) if user was referred by someone
+    if (user.referredBy) {
+      try {
+        const referralBonus = Math.floor(coinPlan.coin * 0.20);
+        if (referralBonus > 0) {
+          const refUniqueId = generateHistoryUniqueId();
+          await Promise.all([
+            User.updateOne(
+              { _id: user.referredBy },
+              { $inc: { coin: referralBonus } }
+            ),
+            History.create({
+              userId: user.referredBy, // Inviter receives
+              otherUserId: user._id, // Invitee details
+              coin: referralBonus,
+              reason: "20% Affiliate reward from invitee purchase",
+              type: 12, // REFERRAL_BONUS
+              uniqueId: refUniqueId,
+              date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+            })
+          ]);
+          console.log(`Referral reward of ${referralBonus} coins awarded to inviter ${user.referredBy}`);
+        }
+      } catch (refError) {
+        console.error("Error processing referral bonus:", refError);
+      }
+    }
 
     return res.status(200).json({
       status: true,

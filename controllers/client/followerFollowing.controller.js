@@ -199,7 +199,19 @@ exports.followUnfollowUser = async (req, res) => {
       return res.status(200).json({ status: false, message: "Target user not found or blocked." });
     }
 
+    const { action } = req.query; // New: Optional explicit action ('follow' or 'unfollow')
+
     if (alreadyFollower) {
+      // If user wants to follow but already follows, just return success
+      if (action === "follow") {
+        return res.status(200).json({
+          status: true,
+          message: "Already following this user.",
+          isFollow: true,
+        });
+      }
+
+      // Default or explicit 'unfollow' logic
       // --- LOGIC FOR UNFOLLOW ---
       await Promise.all([
         FollowerFollowing.deleteOne({ fromUserId, toUserId }),
@@ -215,6 +227,16 @@ exports.followUnfollowUser = async (req, res) => {
       });
 
     } else {
+      // If user wants to unfollow but doesn't follow, just return success
+      if (action === "unfollow") {
+        return res.status(200).json({
+          status: true,
+          message: "Not following this user.",
+          isFollow: false,
+        });
+      }
+
+      // Default or explicit 'follow' logic
       // --- LOGIC FOR FOLLOW ---
       const followerFollowing = new FollowerFollowing({ fromUserId, toUserId });
 

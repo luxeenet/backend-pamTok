@@ -7,10 +7,11 @@ const notificationSchema = new mongoose.Schema(
     body: { type: String, default: "" },
     type: {
       type: String,
-      enum: ["CHAT", "FOLLOW", "LIKE", "COMMENT", "MENTION", "NEW_VIDEO", "GIFT", "LOGINBONUS", "POSTCOMMENT", "REJECTION", "ADMIN_NOTIFICATION", "REEL_BATTLE", "REEL_BATTLE_ACCEPTED", "VERIFICATION", "LIVE_INVITE", "LIVE_FEE"],
+      enum: ["CHAT", "FOLLOW", "LIKE", "COMMENT", "MENTION", "NEW_VIDEO", "GIFT", "CHAT_GIFT", "LOGINBONUS", "POSTCOMMENT", "POST_COMMENT", "POST_LIKE", "POST_MENTION", "POST_REACTION", "POST", "REJECTION", "ADMIN_NOTIFICATION", "REEL_BATTLE", "REEL_BATTLE_ACCEPTED", "VERIFICATION", "LIVE_INVITE", "LIVE_FEE", "LIVE_ENDED_ADMIN", "MILESTONE", "COIN_REQUEST", "REUSED_SOUND", "REACTION", "STORY_LIKE", "STORY_REPLY", "ALGORITHM"],
       default: "CHAT",
     },
     contentId: { type: String, default: "" },
+    commentId: { type: mongoose.Schema.Types.ObjectId, ref: "PostOrVideoComment", default: null }, // Added: Specific comment being notified about
     ownerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }, // Added: Owner of the content (Video/Post)
     isRead: { type: Boolean, default: false },
     senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

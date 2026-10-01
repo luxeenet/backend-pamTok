@@ -28,13 +28,14 @@ exports.createCampaign = async (req, res) => {
             return res.status(200).json({ status: false, message: "You don't have permission to create ad campaigns. Contact admin." });
         }
 
-        // 2. Pricing Logic (Simulated: 10 coins per 1000 views)
-        const pricePer1000Views = 10;
+        // 2. Pricing Logic (Using dynamic settings)
+        const pricePer1000Views = global.settingJSON ? (global.settingJSON.adCostPer1000Views || 10) : 10;
         const totalPrice = (totalBudgetViews / 1000) * pricePer1000Views;
 
         if (user.coin < totalPrice) {
             return res.status(200).json({ status: false, message: `Insufficient balance. You need ${totalPrice} coins for ${totalBudgetViews} views.` });
         }
+
 
         // 3. Mark Content as Ad
         const Model = type === "video" ? Video : Post;

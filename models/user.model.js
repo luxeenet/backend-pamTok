@@ -194,6 +194,7 @@ const userSchema = new mongoose.Schema(
     name: { type: String, default: "mwajuma hassan" },
     userName: { type: String, default: "@mwajuma" },
     image: { type: String, default: "storage/male.png" },
+    coverImage: { type: String, default: "" },
     gender: { type: String, default: "Female" },
     bio: { type: String, default: "" },
     age: { type: Number, default: 18 },
@@ -209,6 +210,8 @@ const userSchema = new mongoose.Schema(
     receivedGift: { type: Number, default: 0 },
     totalWithdrawalCoin: { type: Number, default: 0 },
     totalWithdrawalAmount: { type: Number, default: 0 },
+    adRevenue: { type: Number, default: 0 },
+
 
     // --- ALGORITHM & SOCIAL (NEW) ---
     followers: { type: Number, default: 0 }, // Total people following this user
@@ -269,10 +272,55 @@ const userSchema = new mongoose.Schema(
 
     // --- AD PERMISSIONS (NEW) ---
     canPostAd: { type: Boolean, default: false },
+    isAdFree: { type: Boolean, default: false },
     // ----------------------------
 
     // --- RTMP STREAMING ---
     streamKey: { type: String, default: "" },
+
+    // --- CHAT MONETIZATION ---
+    chatUnlockPrice: { type: Number, default: 0 },
+    chatMessageLimit: { type: Number, default: 0 },
+    chatUnlockDuration: { type: Number, default: 0 }, // Duration in hours (0 = permanent)
+
+    // --- SOCIAL LINKS ---
+    socialLinks: {
+      whatsapp: { type: String, default: "" },
+      website: { type: String, default: "" },
+      youtube: { type: String, default: "" },
+      instagram: { type: String, default: "" },
+      tiktok: { type: String, default: "" },
+      facebook: { type: String, default: "" },
+      twitter: { type: String, default: "" },
+      linkedin: { type: String, default: "" },
+      snapchat: { type: String, default: "" },
+      pinterest: { type: String, default: "" },
+      reddit: { type: String, default: "" },
+      telegram: { type: String, default: "" },
+      discord: { type: String, default: "" },
+      twitch: { type: String, default: "" },
+      spotify: { type: String, default: "" },
+      appleMusic: { type: String, default: "" },
+      soundCloud: { type: String, default: "" },
+      behance: { type: String, default: "" },
+      dribbble: { type: String, default: "" },
+      github: { type: String, default: "" },
+      medium: { type: String, default: "" },
+      threads: { type: String, default: "" },
+      patreon: { type: String, default: "" },
+      buyMeACoffee: { type: String, default: "" },
+      onlyFans: { type: String, default: "" },
+    },
+
+    // --- FEED PREFERENCE ---
+    // "reels" = LightReel page, "home" = Home/Playlist page
+    feedPreference: { type: String, enum: ["reels", "home"], default: null },
+    feedTimeReels:  { type: Number, default: 0 }, // accumulated seconds on reels tab
+    feedTimeHome:   { type: Number, default: 0 }, // accumulated seconds on home tab
+    // ----------------------
+     // --- REFERRAL PROGRAM ---
+    referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    // ------------------------
   },
   {
     timestamps: true,

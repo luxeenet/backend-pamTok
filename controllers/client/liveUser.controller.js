@@ -15,6 +15,10 @@ const moment = require("moment");
 //mongoose
 const mongoose = require("mongoose");
 
+// Agora Helper
+const { generateRtcToken } = require("../../util/agoraHelper");
+const { RtcRole } = require("agora-access-token");
+
 const liveUserFunction = async (liveUser, data) => {
   liveUser.name = data.name;
   liveUser.userName = data.userName;
@@ -241,10 +245,26 @@ exports.liveUser = async (req, res) => {
 
     // ✅ FIX: Moved the success response to the END of the try block
     // This ensures only one response is ever sent to the client
+    let agoraToken = "";
+    if (liveType === 0) {
+      console.log("Generating Agora Token for LiveType 0 with channel: ", liveHistory._id.toString());
+      agoraToken = generateRtcToken(liveHistory._id.toString(), RtcRole.PUBLISHER);
+    }
+
     return res.status(200).json({
       status: true,
       message: "User is live Successfully.",
-      data: liveUserData,
+      data: {
+        ...liveUserData.toObject(),
+        agoraToken: agoraToken,
+        agoraAppId: liveType === 0 ? (process.env.AGORA_APP_ID || "") : "",
+        playbackConfig: {
+          autoPlay: global.settingJSON.autoPlayEnabled !== false,
+          loop: true,
+          isMuted: true,
+          preload: true
+        }
+      },
     });
 
   } catch (error) {
@@ -272,11 +292,11 @@ exports.getliveUserList = async (req, res) => {
 
     const userId = new mongoose.Types.ObjectId(req.query.userId);
 
-    if (!settingJSON) {
+    if (!global.settingJSON) {
       return res.status(200).json({ status: false, message: "Setting does not found." });
     }
 
-    if (settingJSON.isFakeData) {
+    if (global.settingJSON.isFakeData) {
       console.log("fake data on");
 
       const [livevideo, realLive] = await Promise.all([
@@ -326,6 +346,12 @@ exports.getliveUserList = async (req, res) => {
               liveHistoryId: 1,
               view: 1,
               isFollow: 1,
+              playbackConfig: {
+                autoPlay: { $ifNull: [global.settingJSON.autoPlayEnabled, true] },
+                loop: { $literal: true },
+                isMuted: { $literal: true },
+                preload: { $literal: false }
+              }
             },
           },
         ]),
@@ -466,6 +492,12 @@ exports.getliveUserList = async (req, res) => {
             liveHistoryId: { $cond: [{ $eq: ["$isLive", true] }, "$liveUser.liveHistoryId", null] },
             view: { $cond: [{ $eq: ["$isLive", true] }, "$liveUser.view", 0] },
             isFollow: { $cond: { if: { $gt: [{ $size: "$isFollow" }, 0] }, then: true, else: false } },
+            playbackConfig: {
+              autoPlay: { $ifNull: [global.settingJSON.autoPlayEnabled, true] },
+              loop: { $literal: true },
+              isMuted: { $literal: true },
+              preload: { $literal: false }
+            }
           },
         },
         { $skip: (start - 1) * limit },
@@ -480,6 +512,42 @@ exports.getliveUserList = async (req, res) => {
     }
   } catch (error) {
     console.log(error);
+    return res.status(500).json({ status: false, error: error.message || "Internal Server Error" });
+  }
+};
+
+// Get Agora Token for Viewers
+exports.getAgoraToken = async (req, res) => {
+  try {
+    if (!req.query.liveHistoryId) {
+      return res.status(200).json({ status: false, message: "liveHistoryId is required." });
+    }
+
+    const liveHistoryId = req.query.liveHistoryId;
+
+    // Check if live session is active
+    const liveUser = await LiveUser.findOne({ liveHistoryId: new mongoose.Types.ObjectId(liveHistoryId) });
+
+    if (!liveUser) {
+      return res.status(200).json({ status: false, message: "Live stream is not active or not found." });
+    }
+
+    if (liveUser.liveType !== 0) {
+      return res.status(200).json({ status: false, message: "Agora is only supported for liveType 0." });
+    }
+
+    console.log("Generating Viewer Agora Token for channel: ", liveHistoryId);
+    const agoraToken = generateRtcToken(liveHistoryId, RtcRole.SUBSCRIBER);
+
+    return res.status(200).json({
+      status: true,
+      message: "Get token successfully.",
+      agoraToken: agoraToken,
+      agoraAppId: process.env.AGORA_APP_ID || "",
+    });
+
+  } catch (error) {
+    console.error("Error in getAgoraToken:", error);
     return res.status(500).json({ status: false, error: error.message || "Internal Server Error" });
   }
 };

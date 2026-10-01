@@ -16,4 +16,7 @@ route.get("/chartAnalytic", checkAccessWithSecretKey(), dashboardController.char
 //get date wise chartAnalytic for active users, inActive users
 route.get("/chartAnalyticOfUser", checkAccessWithSecretKey(), dashboardController.chartAnalyticOfUser);
 
+//get active users currently using the app
+route.get("/activeUsers", checkAccessWithSecretKey(), dashboardController.getActiveUsers);
+
 module.exports = route;

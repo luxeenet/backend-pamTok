@@ -2,6 +2,7 @@ const Currency = require("../../models/currency.model");
 
 //import model
 const Setting = require("../../models/setting.model");
+const updateSettingFile = require("../../util/updateSettingFile");
 
 //create currency
 exports.store = async (req, res) => {
@@ -16,6 +17,7 @@ exports.store = async (req, res) => {
     currency.symbol = req.body.symbol;
     currency.countryCode = req.body.countryCode;
     currency.currencyCode = req.body.currencyCode;
+    currency.exchangeRate = req.body.exchangeRate ? parseFloat(req.body.exchangeRate) : 1;
     await currency.save();
 
     return res.status(200).json({
@@ -45,10 +47,11 @@ exports.update = async (req, res) => {
       return res.status(200).json({ status: false, message: "currency Not Found!!" });
     }
 
-    currency.name = req.body.name ? req.body.name : req.body.name;
-    currency.symbol = req.body.symbol ? req.body.symbol : req.body.symbol;
-    currency.countryCode = req.body.countryCode ? req.body.countryCode : req.body.countryCode;
-    currency.currencyCode = req.body.currencyCode ? req.body.currencyCode : req.body.currencyCode;
+    currency.name = req.body.name ? req.body.name : currency.name;
+    currency.symbol = req.body.symbol ? req.body.symbol : currency.symbol;
+    currency.countryCode = req.body.countryCode ? req.body.countryCode : currency.countryCode;
+    currency.currencyCode = req.body.currencyCode ? req.body.currencyCode : currency.currencyCode;
+    currency.exchangeRate = req.body.exchangeRate ? parseFloat(req.body.exchangeRate) : currency.exchangeRate;
     await currency.save();
 
     return res.status(200).json({
@@ -129,6 +132,7 @@ exports.setdefault = async (req, res) => {
       countryCode: currency.countryCode,
       currencyCode: currency.currencyCode,
       isDefault: currency.isDefault,
+      exchangeRate: currency.exchangeRate,
     };
 
     await Promise.all([currency.save(), setting.save()]);

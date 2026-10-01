@@ -352,6 +352,10 @@ const videoSchema = new mongoose.Schema(
     videoUrl: { type: String, default: "" },       // 480p (Standard)
     videoUrlMedium: { type: String, default: "" }, // 360p (Medium)
     videoUrlLow: { type: String, default: "" },    // 240p (Data Saver)
+
+    // --- IMAGE REEL (NEW) ---
+    images: [{ type: String, default: [] }],
+    type: { type: String, enum: ["video", "image_carousel", "post"], default: "video" },
     // ------------------------------
 
     videoImage: { type: String, default: "" },
@@ -399,6 +403,8 @@ const videoSchema = new mongoose.Schema(
     battleType: { type: String, enum: ["open", "1v1", ""], default: "" },
     battleStatus: { type: String, enum: ["waiting", "active", "ended", "ignored", ""], default: "" },
     battleEndTime: { type: Date, default: null },
+    battleDurationHours: { type: Number, default: 24 },
+    wagerCoins: { type: Number, default: 0 },
 
     challengerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     challengerVideoUrl: { type: String, default: "" },
@@ -410,8 +416,62 @@ const videoSchema = new mongoose.Schema(
     creatorVotes: { type: Number, default: 0 },
     challengerVotes: { type: Number, default: 0 },
 
+    // --- BATTLE POWER-UPS ---
+    shieldEndTime: { type: Date, default: null },
+    shieldUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    doubleDamageEndTime: { type: Date, default: null },
+    doubleDamageUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+
     // --- ADMIN CONTROLS ---
     showInFeed: { type: Boolean, default: true },
+
+    // --- MILESTONE TRACKING ---
+    lastViewMilestone: { type: Number, default: 0 },
+
+    // --- SOUND REUSE (NEW) ---
+    isOriginalSound: { type: Boolean, default: true },
+    originalVideoId: { type: mongoose.Schema.Types.ObjectId, ref: "Video", default: null },
+    soundReusable: { type: Boolean, default: true },
+
+    // --- RICH METADATA (NEW) ---
+    hashtags: [{ type: mongoose.Schema.Types.ObjectId, ref: "HashTag", default: [] }],
+    linkMetadata: {
+      title: { type: String, default: "" },
+      image: { type: String, default: "" },
+      description: { type: String, default: "" },
+      url: { type: String, default: "" },
+    },
+    isProcessing: { type: Boolean, default: false },
+    hlsEncryptionKey: { type: String, default: "" },
+    challengerHlsEncryptionKey: { type: String, default: "" },
+
+    // --- AGORA LIVE BATTLE FIELDS ---
+    isLiveBattle: { type: Boolean, default: false },
+    liveChannelName: { type: String, default: "" },
+    creatorAgoraToken: { type: String, default: "" },
+    challengerAgoraToken: { type: String, default: "" },
+    creatorLiveHistoryId: { type: mongoose.Schema.Types.ObjectId, ref: "LiveHistory", default: null },
+    challengerLiveHistoryId: { type: mongoose.Schema.Types.ObjectId, ref: "LiveHistory", default: null },
+
+    // --- PLAYLIST & MONETIZATION (NEW) ---
+    playlistId: { type: mongoose.Schema.Types.ObjectId, ref: "Playlist", default: null },
+    playlistOrder: { type: Number, default: 0 },
+    coins: { type: Number, default: 0 },
+    isReel: { type: Boolean, default: true }, // Whether the content is a Reel (Vertical) or Normal Video (Horizontal/Playlist)
+    
+    // --- ASSET DIMENSIONS / METADATA ---
+    width: { type: Number, default: 0 },
+    height: { type: Number, default: 0 },
+    aspectRatio: { type: Number, default: 0 },
+    poll: {
+      question: { type: String, default: "" },
+      options: [
+        {
+          optionText: { type: String, required: true },
+          votes: [{ type: mongoose.Schema.Types.ObjectId, ref: "User", default: [] }]
+        }
+      ]
+    },
   },
   {
     timestamps: true,
@@ -420,6 +480,11 @@ const videoSchema = new mongoose.Schema(
     toObject: { virtuals: true },
   }
 );
+
+videoSchema.virtual("remainingSeconds").get(function () {
+  if (!this.battleEndTime) return 0;
+  return Math.max(0, Math.floor((this.battleEndTime - Date.now()) / 1000));
+});
 
 // --- INDEXES ---
 videoSchema.index({ uniqueVideoId: 1 });
@@ -433,12 +498,14 @@ videoSchema.index({ createdAt: -1 });
 videoSchema.index({ viewCount: -1 });
 videoSchema.index({ likeCount: -1 });
 videoSchema.index({ commentCount: -1 });
+videoSchema.index({ originalVideoId: 1 });
+videoSchema.index({ playlistId: 1 });
 
 // --- COMPOUND INDEXES FOR FEED OPTIMIZATION ---
 // These compound indexes dramatically speed up the getAllVideos query
-videoSchema.index({ isBanned: 1, isFake: 1, showInFeed: 1, createdAt: -1 }); // Main feed query updated
-videoSchema.index({ isBanned: 1, userId: 1, showInFeed: 1 }); // Excluding user's own videos
-videoSchema.index({ isAd: 1, isBanned: 1, userId: 1, showInFeed: 1 }); // Ad filtering
-videoSchema.index({ isReelBattle: 1, isBanned: 1, showInFeed: 1 }); // ReelBattle filtering
+videoSchema.index({ isProcessing: 1, isBanned: 1, isFake: 1, showInFeed: 1, createdAt: -1 }); // Main feed query updated
+videoSchema.index({ isProcessing: 1, isBanned: 1, userId: 1, showInFeed: 1 }); // Excluding user's own videos
+videoSchema.index({ isProcessing: 1, isAd: 1, isBanned: 1, userId: 1, showInFeed: 1 }); // Ad filtering
+videoSchema.index({ isProcessing: 1, isReelBattle: 1, isBanned: 1, showInFeed: 1 }); // ReelBattle filtering
 
 module.exports = mongoose.model("Video", videoSchema);

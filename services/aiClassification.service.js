@@ -7,7 +7,13 @@ const InterestCategory = require("../models/interestCategory.model");
 const HashTag = require("../models/hashTag.model");
 const translate = require("google-translate-api-x");
 const mobilenet = require("@tensorflow-models/mobilenet");
-const tf = require("@tensorflow/tfjs-node");
+let tf;
+try {
+    tf = require("@tensorflow/tfjs-node");
+} catch (e) {
+    // If tfjs-node is missing, some visual classification features (like decodeImage) will be limited.
+    console.warn("\x1b[33m[AI-Classifier]\x1b[0m TensorFlow Node.js backend not found. Visual analysis may be limited.");
+}
 
 /**
  * AI Classification Service

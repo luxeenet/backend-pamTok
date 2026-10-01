@@ -16,17 +16,18 @@ exports.historyOfUser = async (req, res) => {
     const userId = new mongoose.Types.ObjectId(req.query.userId);
 
     let dateFilterQuery = {};
-    if (req.query.startDate !== "All" && req.query.endDate !== "All") {
+    if (req.query.startDate && req.query.endDate && req.query.startDate !== "All" && req.query.endDate !== "All") {
       const startDate = new Date(req.query.startDate);
       const endDate = new Date(req.query.endDate);
-      endDate.setHours(23, 59, 59, 999);
-
-      dateFilterQuery = {
-        createdAt: {
-          $gte: startDate,
-          $lte: endDate,
-        },
-      };
+      if (!isNaN(startDate.getTime()) && !isNaN(endDate.getTime())) {
+        endDate.setHours(23, 59, 59, 999);
+        dateFilterQuery = {
+          createdAt: {
+            $gte: startDate,
+            $lte: endDate,
+          },
+        };
+      }
     }
 
     const [user, history] = await Promise.all([

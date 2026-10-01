@@ -13,7 +13,6 @@ module.exports = {
   "paymentGateway": [],
   "isFakeData": true,
   "durationOfShorts": 500,
-  "minCoinForCashOut": 25,
   "minWithdrawalRequestedCoin": 10,
   "createdAt": "2024-06-17T10:09:49.380Z",
   "updatedAt": "2024-09-26T10:09:57.628Z",

@@ -1,2 +1,14 @@
 /node_modules
 /storage/*
+
+# Environment / secrets
+.env
+.env.*
+env_output.txt
+
+# Large backup files
+*.zip
+
+# Temporary / scratch files
+/tmp/*
+/scratch/*

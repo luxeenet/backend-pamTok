@@ -10,13 +10,16 @@ const PostOrVideoCommentController = require("../../controllers/client/postOrvid
 //create comment of particular post or video
 route.post("/commentOfPostOrVideo", checkAccessWithSecretKey(), PostOrVideoCommentController.commentOfPostOrVideo);
 
-//create like or dislike of particular comment
-route.post("/likeOrDislikeOfComment", checkAccessWithSecretKey(), PostOrVideoCommentController.likeOrDislikeOfComment);
+//react to comment
+route.post("/reactToComment", checkAccessWithSecretKey(), PostOrVideoCommentController.reactToComment);
 
 //delete comment
 route.delete("/deleteComment", checkAccessWithSecretKey(), PostOrVideoCommentController.deleteComment);
 
 //get all comments for particular video or post
 route.get("/getpostOrvideoComments", checkAccessWithSecretKey(), PostOrVideoCommentController.getpostOrvideoComments);
+
+//get users who reacted to a comment
+route.get("/getCommentReactors", checkAccessWithSecretKey(), PostOrVideoCommentController.getCommentReactors);
 
 module.exports = route;

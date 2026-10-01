@@ -219,3 +219,34 @@ exports.chartAnalyticOfUser = async (req, res) => {
     });
   }
 };
+
+//get active users currently using the app
+exports.getActiveUsers = async (req, res) => {
+  try {
+    if (!global.io) {
+      return res.status(200).json({ status: false, message: "Socket.io not initialized." });
+    }
+
+    // Get all connected sockets
+    const sockets = await global.io.fetchSockets();
+
+    // Extract unique userIds from sockets
+    // We store userId in socket.userId during joinUserRoom (socket.js line 799)
+    const activeUserIds = [...new Set(sockets.map((s) => s.userId).filter((id) => id))];
+
+    const users = await User.find({ _id: { $in: activeUserIds } }, "name userName image");
+
+    return res.status(200).json({
+      status: true,
+      message: "Get active users currently using the app.",
+      count: users.length,
+      users,
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(200).json({
+      status: false,
+      message: error.message || "Internal Server Error",
+    });
+  }
+};

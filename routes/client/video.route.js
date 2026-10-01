@@ -69,6 +69,7 @@ route.post(
   upload.fields([
     { name: "videoImage", maxCount: 5 },
     { name: "videoUrl", maxCount: 5 },
+    { name: "images", maxCount: 10 },
   ]),
   VideoController.uploadvideo
 );
@@ -88,6 +89,12 @@ route.post("/logVideoView", checkAccessWithSecretKey(), VideoController.logVideo
 
 //log video reach (impression)
 route.post("/logVideoReach", checkAccessWithSecretKey(), VideoController.logVideoReach);
+
+//vote on post poll
+route.post("/votePoll", checkAccessWithSecretKey(), VideoController.votePoll);
+
+//get single video or post details
+route.get("/getDetails", checkAccessWithSecretKey(), VideoController.getDetails);
 
 
 //delete video
@@ -113,5 +120,8 @@ route.get("/getSavedVideos", checkAccessWithSecretKey(), VideoController.getSave
 
 //log ad click
 route.post("/logAdClick", checkAccessWithSecretKey(), VideoController.logAdClick);
+
+// get HLS key
+route.get("/key/:videoId", checkAccessWithSecretKey(), VideoController.getVideoKey);
 
 module.exports = route;

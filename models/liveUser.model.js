@@ -27,6 +27,8 @@ const liveUserSchema = new mongoose.Schema(
       },
     ],
     moderators: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+    mutedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: "User", default: [] }],
+
     speakerEntryCost: { type: Number, default: 0 },
     viewerEntryCost: { type: Number, default: 0 },
     paidViewers: [{ type: mongoose.Schema.Types.ObjectId, ref: "User", default: [] }],

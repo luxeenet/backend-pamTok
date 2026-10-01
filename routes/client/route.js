@@ -35,7 +35,13 @@ const userSelection = require("./userSelection.route");
 const share = require("./share.route");
 const ad = require("./ad.route");
 const analytics = require("./analytics.route");
-const snippe = require("./snippe.route");
+const status = require("./status.route");
+const feedback = require("./feedback.route");
+const advancedSearch = require("./advancedSearch.route");
+const playlist = require("./playlist.route");
+const interestCategory = require("./interestCategory.route");
+const sleepCreator = require("./sleepCreator.route");
+// const snippe = require("./snippe.route");
 
 
 //exports client's route.js
@@ -70,7 +76,15 @@ route.use("/userSelection", userSelection);
 route.use("/share", share);
 route.use("/ad", ad);
 route.use("/analytics", analytics);
-route.use("/snippe", snippe);
-
+route.use("/status", status);
+route.use("/feedback", feedback);
+route.use("/advancedSearch", advancedSearch);
+route.use("/playlist", playlist);
+route.use("/interestCategory", interestCategory);
+route.use("/sleepCreator", sleepCreator);
+const sdui = require("./sdui.route");
+route.use("/sdui", sdui);
+const userSession = require("./userSession.route");
+route.use("/userSession", userSession);
 
 module.exports = route;

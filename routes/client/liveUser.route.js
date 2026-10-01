@@ -13,4 +13,7 @@ route.post("/live", checkAccessWithSecretKey(), liveUserController.liveUser);
 //get live user list
 route.get("/getliveUserList", checkAccessWithSecretKey(), liveUserController.getliveUserList);
 
+//get agora token
+route.get("/getAgoraToken", checkAccessWithSecretKey(), liveUserController.getAgoraToken);
+
 module.exports = route;

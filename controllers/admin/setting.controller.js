@@ -1,5 +1,6 @@
 const Setting = require("../../models/setting.model");
 const fs = require("fs");
+const updateSettingFile = require("../../util/updateSettingFile");
 
 // Storage Service
 const storageService = require("../../services/storage/StorageService");
@@ -55,12 +56,56 @@ exports.updateSetting = async (req, res) => {
     setting.appleAppId = req.body.appleAppId ? req.body.appleAppId : setting.appleAppId;
 
     setting.durationOfShorts = parseInt(req.body.durationOfShorts) ? parseInt(req.body.durationOfShorts) : setting.durationOfShorts;
-    setting.minCoinForCashOut = parseInt(req.body.minCoinForCashOut) ? parseInt(req.body.minCoinForCashOut) : setting.minCoinForCashOut;
-    setting.loginBonus = parseInt(req.body.loginBonus) ? parseInt(req.body.loginBonus) : setting.loginBonus;
+    setting.durationOfVideo = parseInt(req.body.durationOfVideo) ? parseInt(req.body.durationOfVideo) : setting.durationOfVideo;
+    setting.minCoinForCashOut = req.body.minCoinForCashOut ? parseInt(req.body.minCoinForCashOut) : setting.minCoinForCashOut;
+    setting.loginBonus = req.body.loginBonus ? parseInt(req.body.loginBonus) : setting.loginBonus;
     setting.minWithdrawalRequestedCoin = req.body.minWithdrawalRequestedCoin ? parseInt(req.body.minWithdrawalRequestedCoin) : setting.minWithdrawalRequestedCoin;
+
+    setting.withdrawalRatioCoin = req.body.withdrawalRatioCoin ? parseInt(req.body.withdrawalRatioCoin) : setting.withdrawalRatioCoin;
+    setting.withdrawalRatioAmount = req.body.withdrawalRatioAmount ? parseFloat(req.body.withdrawalRatioAmount) : setting.withdrawalRatioAmount;
+
+    // Sync minCoinForCashOut with withdrawalRatioCoin if withdrawalRatioAmount is 1 (standard ratio)
+    // This ensures legacy frontends showing minCoinForCashOut display the correct ratio.
+    if (setting.withdrawalRatioCoin > 0 && setting.withdrawalRatioAmount === 1) {
+      setting.minCoinForCashOut = setting.withdrawalRatioCoin;
+    } else if (req.body.minCoinForCashOut) {
+      // If minCoinForCashOut was explicitly provided but ratio wasn't, use it for ratio too if ratio is 0
+      if (!setting.withdrawalRatioCoin || setting.withdrawalRatioCoin === 0) {
+        setting.withdrawalRatioCoin = setting.minCoinForCashOut;
+        setting.withdrawalRatioAmount = 1;
+      }
+    }
 
     setting.privateKey = req.body.privateKey ? JSON.parse(req.body.privateKey.trim()) : setting.privateKey;
     setting.videoBanned = req.body.videoBanned ? req.body.videoBanned.toString().split(",") : setting.videoBanned;
+
+    // Advanced AdMob Settings
+    setting.admobPriority = req.body.admobPriority ? parseInt(req.body.admobPriority) : setting.admobPriority;
+    setting.admobIntervalVideos = req.body.admobIntervalVideos ? parseInt(req.body.admobIntervalVideos) : setting.admobIntervalVideos;
+    setting.admobIntervalPosts = req.body.admobIntervalPosts ? parseInt(req.body.admobIntervalPosts) : setting.admobIntervalPosts;
+    setting.admobIntervalStochasticRange = req.body.admobIntervalStochasticRange ? parseInt(req.body.admobIntervalStochasticRange) : setting.admobIntervalStochasticRange;
+    setting.admobMinOrganicBeforeFirstAd = req.body.admobMinOrganicBeforeFirstAd ? parseInt(req.body.admobMinOrganicBeforeFirstAd) : setting.admobMinOrganicBeforeFirstAd;
+    setting.admobMaxAdsPerSession = req.body.admobMaxAdsPerSession ? parseInt(req.body.admobMaxAdsPerSession) : setting.admobMaxAdsPerSession;
+
+    setting.nativeAdUnitIdAndroid = req.body.nativeAdUnitIdAndroid !== undefined ? req.body.nativeAdUnitIdAndroid : setting.nativeAdUnitIdAndroid;
+    setting.nativeAdUnitIdIos = req.body.nativeAdUnitIdIos !== undefined ? req.body.nativeAdUnitIdIos : setting.nativeAdUnitIdIos;
+    setting.interstitialAdUnitIdAndroid = req.body.interstitialAdUnitIdAndroid !== undefined ? req.body.interstitialAdUnitIdAndroid : setting.interstitialAdUnitIdAndroid;
+    setting.interstitialAdUnitIdIos = req.body.interstitialAdUnitIdIos !== undefined ? req.body.interstitialAdUnitIdIos : setting.interstitialAdUnitIdIos;
+    setting.rewardedAdUnitIdAndroid = req.body.rewardedAdUnitIdAndroid !== undefined ? req.body.rewardedAdUnitIdAndroid : setting.rewardedAdUnitIdAndroid;
+    setting.rewardedAdUnitIdIos = req.body.rewardedAdUnitIdIos !== undefined ? req.body.rewardedAdUnitIdIos : setting.rewardedAdUnitIdIos;
+    setting.bannerAdUnitIdAndroid = req.body.bannerAdUnitIdAndroid !== undefined ? req.body.bannerAdUnitIdAndroid : setting.bannerAdUnitIdAndroid;
+    setting.bannerAdUnitIdIos = req.body.bannerAdUnitIdIos !== undefined ? req.body.bannerAdUnitIdIos : setting.bannerAdUnitIdIos;
+
+    setting.rewardedAdCoinBonus = req.body.rewardedAdCoinBonus ? parseInt(req.body.rewardedAdCoinBonus) : setting.rewardedAdCoinBonus;
+    setting.admobInternalPercentage = req.body.admobInternalPercentage ? parseInt(req.body.admobInternalPercentage) : setting.admobInternalPercentage;
+    setting.admobExcludedCountries = req.body.admobExcludedCountries ? req.body.admobExcludedCountries.toString().split(",") : setting.admobExcludedCountries;
+
+    // Remote Ad Control (New)
+    setting.adsEnabled = req.body.adsEnabled !== undefined ? req.body.adsEnabled === "true" || req.body.adsEnabled === true : setting.adsEnabled;
+    setting.internalAdsEnabled = req.body.internalAdsEnabled !== undefined ? req.body.internalAdsEnabled === "true" || req.body.internalAdsEnabled === true : setting.internalAdsEnabled;
+    setting.preloadDepth = req.body.preloadDepth ? parseInt(req.body.preloadDepth) : setting.preloadDepth;
+    setting.autoPlayEnabled = req.body.autoPlayEnabled !== undefined ? req.body.autoPlayEnabled === "true" || req.body.autoPlayEnabled === true : setting.autoPlayEnabled;
+    setting.viewTrackingThreshold = req.body.viewTrackingThreshold ? parseInt(req.body.viewTrackingThreshold) : setting.viewTrackingThreshold;
 
     await setting.save();
 
@@ -80,7 +125,7 @@ exports.updateSetting = async (req, res) => {
 //get setting
 exports.getSetting = async (req, res) => {
   try {
-    const setting = settingJSON ? settingJSON : null;
+    const setting = global.settingJSON ? global.settingJSON : null;
     if (!setting) {
       return res.status(200).json({ status: false, message: "Setting does not found." });
     }
@@ -118,6 +163,10 @@ exports.handleSwitch = async (req, res) => {
       setting.flutterWaveSwitch = !setting.flutterWaveSwitch;
     } else if (req.query.type === "snippe") {
       setting.snippeSwitch = !setting.snippeSwitch;
+    } else if (req.query.type === "admobAndroid") {
+      setting.admobSwitchAndroid = !setting.admobSwitchAndroid;
+    } else if (req.query.type === "admobIos") {
+      setting.admobSwitchIos = !setting.admobSwitchIos;
     } else {
       return res.status(200).json({ status: false, message: "type passed must be valid." });
     }
@@ -174,7 +223,6 @@ exports.updateWatermarkSetting = async (req, res) => {
 
     await setting.save();
 
-    updateSettingFile(setting);
 
     return res.status(200).json({
       status: true,

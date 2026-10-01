@@ -28,4 +28,7 @@ route.get("/pending-challenges", checkAccessWithSecretKey(), BattleController.ge
 // Cast a vote for a battle video
 route.post("/vote", checkAccessWithSecretKey(), BattleController.voteBattle);
 
+// Apply a power-up to a battle
+route.post("/powerup", checkAccessWithSecretKey(), BattleController.applyPowerUp);
+
 module.exports = route;

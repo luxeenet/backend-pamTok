@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const User = require("../../models/user.model");
 const HashTag = require("../../models/hashTag.model");
 const PostView = require("../../models/postView.model");
+const FollowerFollowing = require("../../models/followerFollowing.model");
 const AIClassificationService = require("../../services/aiClassification.service");
 const HashTagUsageHistory = require("../../models/hashTagUsageHistory.model");
 const Report = require("../../models/report.model");
@@ -13,6 +14,7 @@ const Notification = require("../../models/notification.model");
 const AdCampaign = require("../../models/adCampaign.model");
 const { injectAds } = require("../../util/adInjection");
 const LikeHistoryOfPostOrVideo = require("../../models/likeHistoryOfpostOrvideo.model");
+const SleepCreator = require("../../models/sleepCreator.model");
 const { deleteFiles } = require("../../util/deletefile");
 const { generateUniqueVideoOrPostId } = require("../../util/generateUniqueVideoOrPostId");
 const dayjs = require("dayjs");
@@ -22,6 +24,8 @@ const { rejectContent } = require("../../util/rejectionHelper");
 
 // Storage Service
 const storageService = require("../../services/storage/StorageService");
+const { clearCandidateCache } = require("./video.controller");
+const { optimizeImage } = require("../../util/imageOptimizer");
 
 //upload post by particular user
 exports.uploadPost = async (req, res, next) => {
@@ -118,6 +122,11 @@ exports.uploadPost = async (req, res, next) => {
         if (req?.files?.postImage) {
           const uploadResults = await Promise.all(
             req.files.postImage.map(async (file) => {
+              try {
+                await optimizeImage(file.path);
+              } catch (optimizeErr) {
+                console.warn("[Background Image Optimization Error]:", optimizeErr.message);
+              }
               return await storageService.uploadFile(file, "posts");
             })
           );
@@ -131,6 +140,7 @@ exports.uploadPost = async (req, res, next) => {
 
         // 3. AI Classification
         AIClassificationService.classifyContent(post._id, "post");
+        clearCandidateCache();
 
         // 4. Cleanup local files
         if (req.files) deleteFiles(req.files);
@@ -151,7 +161,7 @@ exports.uploadPost = async (req, res, next) => {
       message: "Post has been uploaded by the user.",
       post: {
         ...post._doc,
-        shareLink: (settingJSON.deepLinkBaseUrl || "https://links.pamtok.com") + "/p/" + post._id
+        shareLink: ((global.settingJSON && global.settingJSON.deepLinkBaseUrl) || "https://pamtok.com") + "/p/" + post._id
       },
     });
   } catch (error) {
@@ -224,6 +234,7 @@ exports.updatePostByUser = async (req, res, next) => {
     postOfUser.locationCoordinates.longitude = req.body.longitude ? req.body.longitude : postOfUser.longitude;
     postOfUser.caption = req.body.caption ? req.body.caption : postOfUser.caption;
     await postOfUser.save();
+    clearCandidateCache();
 
     return res.status(200).json({ status: true, message: "Post has been updated.", data: postOfUser });
   } catch (error) {
@@ -236,38 +247,38 @@ exports.updatePostByUser = async (req, res, next) => {
 //if isFakeData on then real+fake posts otherwise fake posts
 exports.getAllPosts = async (req, res, next) => {
   try {
-    if (!req.query.userId) {
-      return res.status(200).json({ status: false, message: "userId must be required." });
-    }
-
-    const userId = new mongoose.Types.ObjectId(req.query.userId);
+    const userId_raw = req.query.userId;
+    const userId = userId_raw && userId_raw.trim() !== "" ? new mongoose.Types.ObjectId(userId_raw) : null;
     const start = req.query.start ? parseInt(req.query.start) : 1;
     const limit = req.query.limit ? parseInt(req.query.limit) : 20;
     let now = dayjs();
 
-    if (!settingJSON) {
+    if (!global.settingJSON) {
       return res.status(200).json({ status: false, message: "Setting does not found." });
     }
 
     // 1. Get User Data & Context for Personalization
-    const currentUser = await User.findById(userId).lean();
-    if (!currentUser || currentUser.isBlock) {
-      return res.status(200).json({ status: false, message: currentUser?.isBlock ? "You are blocked by admin." : "User not found." });
+    const currentUser = userId ? await User.findById(userId).lean() : null;
+    if (userId && !currentUser) {
+      return res.status(200).json({ status: false, message: "User not found." });
+    }
+    if (currentUser && currentUser.isBlock) {
+      return res.status(200).json({ status: false, message: "You are blocked by admin." });
     }
 
-    const followingList = await FollowerFollowing.find({ fromUserId: userId }).distinct("toUserId");
+    const followingList = userId ? await FollowerFollowing.find({ fromUserId: userId }).distinct("toUserId") : [];
     const followingStrings = new Set(followingList.map(id => id.toString()));
 
     // SAS: Get Mutual Follows (Followers who I also follow)
-    const mutualFollowsList = await FollowerFollowing.find({ fromUserId: { $in: followingList }, toUserId: userId }).distinct("fromUserId");
+    const mutualFollowsList = userId && followingList.length > 0 ? await FollowerFollowing.find({ fromUserId: { $in: followingList }, toUserId: userId }).distinct("fromUserId") : [];
     const mutualFollowStrings = new Set(mutualFollowsList.map(id => id.toString()));
 
     // SAS: Get Interaction Depth (Users I liked/commented on recently)
     const thirtyDaysAgo = dayjs().subtract(30, 'day').toDate();
-    const [recentLikes, recentComments] = await Promise.all([
+    const [recentLikes, recentComments] = userId ? await Promise.all([
       LikeHistoryOfPostOrVideo.find({ userId, createdAt: { $gte: thirtyDaysAgo } }).distinct("uploaderId"),
       PostOrVideoComment.find({ userId, createdAt: { $gte: thirtyDaysAgo } }).distinct("uploaderId")
-    ]);
+    ]) : [[], []];
     const interactionDepthMap = new Map();
     [...recentLikes, ...recentComments].forEach(uploaderId => {
       const idStr = uploaderId.toString();
@@ -275,21 +286,26 @@ exports.getAllPosts = async (req, res, next) => {
     });
 
     const userInterestMap = new Map();
-    if (currentUser.interests) {
+    if (currentUser && currentUser.interests) {
       currentUser.interests.forEach(interest => {
         userInterestMap.set(interest.hashTagId.toString(), interest.score);
       });
     }
 
     // Repetition Control: Get PostView records
-    const viewedPosts = await PostView.find({ userId }).distinct("postId");
+    const [viewedPosts, sleptCreatorsList] = userId ? await Promise.all([
+      PostView.find({ userId }).distinct("postId"),
+      SleepCreator.find({ userId }).distinct("creatorId")
+    ]) : [[], []];
     const viewedPostIds = new Set(viewedPosts.map(id => id.toString()));
+    const sleptCreatorStrings = new Set(sleptCreatorsList.map(id => id.toString()));
 
     // 2. Multi-Stage Pipeline: STAGE 1 - Candidate Retrieval
-    const matchCondition = {
-      userId: { $ne: userId },
-    };
-    if (!settingJSON.isFakeData) {
+    const matchCondition = {};
+    if (userId) {
+      matchCondition.userId = { $ne: userId };
+    }
+    if (!global.settingJSON.isFakeData) {
       matchCondition.isFake = false;
     }
 
@@ -319,12 +335,29 @@ exports.getAllPosts = async (req, res, next) => {
           totalLikes: { $size: "$totalLikes" },
           totalComments: { $size: "$totalComments" },
           isLike: { $gt: [{ $size: "$likeHistory" }, 0] },
+          playbackConfig: {
+            autoPlay: { $ifNull: [global.settingJSON.autoPlayEnabled, true] },
+            loop: { $literal: false },
+            isMuted: { $literal: true },
+            preload: { $literal: false }
+          }
         },
       },
     ]);
 
     // 3. STAGE 2 - Intelligent Scoring (SIE 2.0)
-    let scoredPosts = candidates.map(post => {
+    const filteredCandidates = candidates.filter(post => {
+      if (userId && sleptCreatorStrings.has(post.userId.toString())) {
+        const hash = (post._id.toString() + userId.toString()).split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+        const rand = (hash % 100) / 100;
+        if (rand > 0.05) { // 95% reduction in probability
+          return false;
+        }
+      }
+      return true;
+    });
+
+    let scoredPosts = filteredCandidates.map(post => {
       // a. Engagement Score
       const engagementScore = (post.totalLikes * 20 + post.totalComments * 15 + post.shareCount * 30);
 
@@ -360,7 +393,7 @@ exports.getAllPosts = async (req, res, next) => {
 
       // e. Geo-Scoring (Local Priority)
       let geoBonus = 0;
-      if (currentUser.country && post.userCountry && currentUser.country.trim().toLowerCase() === post.userCountry.trim().toLowerCase()) {
+      if (currentUser && currentUser.country && post.userCountry && currentUser.country.trim().toLowerCase() === post.userCountry.trim().toLowerCase()) {
         geoBonus = 1200;
       }
 
@@ -371,13 +404,17 @@ exports.getAllPosts = async (req, res, next) => {
       // g. Variety Randomness (ARE - Advanced Randomization Engine)
       const varietyFactor = Math.random() * 150;
 
-      const totalScore = engagementScore + freshnessScore + discoveryBoost + interestScore + socialBonus + geoBonus + varietyFactor + viewedPenalty;
+      // h. Sleep Creator Penalty
+      const sleepPenalty = sleptCreatorStrings.has(post.userId.toString()) ? -900000 : 0;
+
+      const totalScore = engagementScore + freshnessScore + discoveryBoost + interestScore + socialBonus + geoBonus + varietyFactor + viewedPenalty + sleepPenalty;
 
       return {
         ...post,
+        isFollowing: followingStrings.has(post.userId.toString()),
         score: totalScore,
         time: getTimeString(post.createdAt, now),
-        shareLink: (settingJSON.deepLinkBaseUrl || "https://links.pamtok.com") + "/p/" + post._id
+        shareLink: ((global.settingJSON && global.settingJSON.deepLinkBaseUrl) || "https://pamtok.com") + "/p/" + post._id
       };
     });
 
@@ -441,7 +478,9 @@ exports.getAllPosts = async (req, res, next) => {
       {
         $match: {
           "campaign.status": "active",
-          "campaign.targetCountries": { $in: [new RegExp(currentUser.country || "Global", "i")] }
+          "campaign.targetCountries": {
+            $in: [new RegExp(currentUser ? currentUser.country || "Global" : (req.query.country || "Global"), "i")]
+          }
         }
       },
       { $sample: { size: 5 } },
@@ -459,7 +498,7 @@ exports.getAllPosts = async (req, res, next) => {
       },
     ]);
 
-    const finalFeed = injectAds(allPosts, activeAds);
+    const finalFeed = injectAds(allPosts, activeAds, currentUser, "post");
 
     const startIndex = (start - 1) * limit;
 
@@ -501,7 +540,7 @@ exports.logPostView = async (req, res) => {
   try {
     const { userId, postId } = req.body;
 
-    if (!userId || !postId) {
+    if (!postId) {
       return res.status(200).json({ status: false, message: "Missing required fields." });
     }
 
@@ -510,32 +549,37 @@ exports.logPostView = async (req, res) => {
       return res.status(200).json({ status: false, message: "Post not found." });
     }
 
+    const isGuest = !userId || userId.trim() === "";
+    const isOwner = !isGuest && userId.toString() === post.userId.toString();
+
     // Only log if not owner
-    if (userId.toString() !== post.userId.toString()) {
-      // Upsert view record to avoid duplicates if user scrolls back
-      await PostView.findOneAndUpdate(
-        { userId, postId },
-        { uploaderId: post.userId },
-        { upsert: true, new: true }
-      );
+    if (!isOwner) {
+      if (!isGuest) {
+        // Upsert view record to avoid duplicates if user scrolls back
+        await PostView.findOneAndUpdate(
+          { userId, postId },
+          { uploaderId: post.userId },
+          { upsert: true, new: true }
+        );
+
+        // Update user interests (smaller boost for posts than videos)
+        const user = await User.findById(userId);
+        if (user && post.hashTagId && Array.isArray(post.hashTagId)) {
+          post.hashTagId.forEach(tagId => {
+            const interestIndex = user.interests.findIndex(i => i.hashTagId.toString() === tagId.toString());
+            if (interestIndex > -1) {
+              user.interests[interestIndex].score += 0.5; // Half point for a post view
+            } else {
+              user.interests.push({ hashTagId: tagId, score: 0.5 });
+            }
+          });
+          await user.save();
+        }
+      }
 
       // Increment view count on post
       post.viewCount = (post.viewCount || 0) + 1;
       await post.save();
-
-      // Update user interests (smaller boost for posts than videos)
-      const user = await User.findById(userId);
-      if (user && post.hashTagId && Array.isArray(post.hashTagId)) {
-        post.hashTagId.forEach(tagId => {
-          const interestIndex = user.interests.findIndex(i => i.hashTagId.toString() === tagId.toString());
-          if (interestIndex > -1) {
-            user.interests[interestIndex].score += 0.5; // Half point for a post view
-          } else {
-            user.interests.push({ hashTagId: tagId, score: 0.5 });
-          }
-        });
-        await user.save();
-      }
 
       return res.status(200).json({ status: true, message: "Post view logged." });
     }
@@ -550,13 +594,22 @@ exports.logPostView = async (req, res) => {
 //get particular user's posts
 exports.postsOfUser = async (req, res, next) => {
   try {
-    if (!req.query.userId) {
-      return res.status(200).json({ status: false, message: "userId must be required." });
+    const targetId_raw = req.query.toUserId;
+    const userId_raw = req.query.userId;
+    if (!targetId_raw || targetId_raw.trim() === "") {
+      return res.status(200).json({ status: false, message: "toUserId is required." });
     }
 
-    const userId = new mongoose.Types.ObjectId(req.query.userId);
+    const targetId = new mongoose.Types.ObjectId(targetId_raw);
+    const userId = userId_raw && userId_raw.trim() !== "" ? new mongoose.Types.ObjectId(userId_raw) : null;
 
-    const [user, posts] = await Promise.all([User.findOne({ _id: userId }).lean(), Post.find({ userId: userId }).select("mainPostImage postImage caption").lean().sort({ createdAt: -1 })]);
+    const [user, posts, followingList] = await Promise.all([
+      User.findOne({ _id: targetId }).lean(),
+      Post.find({ userId: targetId }).select("mainPostImage postImage caption userId").lean().sort({ createdAt: -1 }),
+      userId ? FollowerFollowing.find({ fromUserId: userId }).distinct("toUserId") : []
+    ]);
+
+    const followingStrings = new Set(followingList.map(id => id.toString()));
 
     if (!user) {
       return res.status(200).json({ status: false, message: "User does not found." });
@@ -569,10 +622,20 @@ exports.postsOfUser = async (req, res, next) => {
     return res.status(200).json({
       status: true,
       message: "Retrive posts of the particular user.",
-      data: posts.map(post => ({
-        ...post,
-        shareLink: (global.settingJSON.deepLinkBaseUrl || "https://links.pamtok.com") + "/p/" + post._id
-      })),
+      data: posts.map(post => {
+        const isFollowing = followingStrings.has(post.userId.toString());
+        return {
+          ...post,
+          isFollowing,
+          shareLink: ((global.settingJSON && global.settingJSON.deepLinkBaseUrl) || "https://pamtok.com") + "/p/" + post._id,
+          playbackConfig: {
+            autoPlay: global.settingJSON.autoPlayEnabled !== false,
+            loop: false,
+            isMuted: true,
+            preload: false
+          }
+        };
+      }),
     });
   } catch (error) {
     console.log(error);
@@ -630,11 +693,10 @@ exports.deletePostOfUser = async (req, res) => {
       LikeHistoryOfpostOrvideoComment.deleteMany({ postId: post._id }),
       HashTagUsageHistory.deleteMany({ postId: post._id }),
       Report.deleteMany({ postId: post._id }),
-      Notification.deleteMany({
-        $or: [{ otherUserId: post?.userId }, { userId: post?.userId }],
-      }),
+      Notification.deleteMany({ contentId: post._id.toString() }),
       post.deleteOne(),
     ]);
+    clearCandidateCache();
   } catch (error) {
     console.log(error);
     return res.status(500).json({
@@ -880,6 +942,10 @@ exports.deleteParticularPost = async (req, res) => {
       return res.status(200).json({ status: false, message: "No post found with the provided ID." });
     }
 
+    if (req.query.userId && post.userId && post.userId.toString() !== req.query.userId.toString()) {
+      return res.status(200).json({ status: false, message: "You are not authorized to delete this post." });
+    }
+
     res.status(200).json({ status: true, message: "Success." });
 
     if (post?.mainPostImage) {
@@ -908,9 +974,10 @@ exports.deleteParticularPost = async (req, res) => {
       LikeHistoryOfpostOrvideoComment.deleteMany({ postId: post._id }),
       HashTagUsageHistory.deleteMany({ postId: post._id }),
       Report.deleteMany({ postId: post._id }),
-      Notification.deleteMany({ $or: [{ otherUserId: post?.userId }, { userId: post?.userId }] }),
+      Notification.deleteMany({ contentId: post._id.toString() }),
       post.deleteOne(),
     ]);
+    clearCandidateCache();
   } catch (error) {
     console.log(error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
@@ -972,7 +1039,16 @@ exports.logPostView = async (req, res) => {
             campaign.status = "completed";
           }
           await campaign.save();
+
+          // Increment Ad Revenue for the uploader
+          const uploader = await User.findById(post.userId);
+          if (uploader) {
+            const revenuePerView = (global.settingJSON.adCreatorRevenuePer1000Views || 5) / 1000;
+            uploader.adRevenue = (uploader.adRevenue || 0) + revenuePerView;
+            await uploader.save();
+          }
         }
+
       }
 
       return res.status(200).json({ status: true, message: "Post view logged." });

@@ -1,0 +1,341 @@
+// Prisma Schema for Pamtok PostgreSQL Database (Prisma 7 Compatible)
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id                    String   @id @default(uuid())
+  name                  String   @default("mwajuma hassan")
+  userName              String   @default("@mwajuma")
+  image                 String   @default("storage/male.png")
+  coverImage            String   @default("")
+  gender                String   @default("Female")
+  bio                   String   @default("")
+  age                   Int      @default(18)
+  countryFlagImage      String   @default("")
+  country               String   @default("")
+  ipAddress             String   @default("")
+  coin                  Int      @default(0)
+  receivedCoin          Int      @default(0)
+  purchasedCoin         Int      @default(0)
+  receivedGift          Int      @default(0)
+  totalWithdrawalCoin   Int      @default(0)
+  totalWithdrawalAmount Float    @default(0)
+  adRevenue             Float    @default(0)
+  followers             Int      @default(0)
+  following             Int      @default(0)
+  interests             Json     @default("[]")
+  totalViews            Int      @default(0)
+  formattedTotalViews   String   @default("0")
+  totalLiveViews        Int      @default(0)
+  totalLiveHearts       Int      @default(0)
+  totalLiveComments     Int      @default(0)
+  uniqueId              String?  @unique
+  email                 String   @default("pamtokuser@gmail.com")
+  mobileNumber          String   @default("")
+  loginType             Int?
+  identity              String   @default("")
+  fcmToken              String?
+  date                  String   @default("")
+  lastlogin             String   @default("")
+  isLive                Boolean  @default(false)
+  liveHistoryId         String?
+  isBlock               Boolean  @default(false)
+  isOnline              Boolean  @default(false)
+  isFake                Boolean  @default(false)
+  isVerified            Boolean  @default(false)
+  password              String?
+  isFirstTime           Boolean  @default(true)
+  linkedDevices         Json     @default("[]")
+  recoveryKey           String?
+  location              Json     @default("{\"type\":\"Point\",\"coordinates\":[0,0]}")
+  lastActiveTime        DateTime?
+  isMagicScanVisible    Boolean  @default(true)
+  moreInterests         Json     @default("[]")
+  universityWork        String   @default("")
+  magicScanSetup        Boolean  @default(false)
+  force720pHD           Boolean  @default(false)
+  canPostAd             Boolean  @default(false)
+  isAdFree              Boolean  @default(false)
+  streamKey             String   @default("")
+  chatUnlockPrice       Int      @default(0)
+  chatMessageLimit      Int      @default(0)
+  chatUnlockDuration    Int      @default(0)
+  socialLinks           Json     @default("{}")
+  feedPreference        String?
+  feedTimeReels         Int      @default(0)
+  feedTimeHome          Int      @default(0)
+  referredBy            String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model Video {
+  id               String   @id @default(uuid())
+  userId           String
+  caption          String   @default("")
+  videoUrl         String
+  thumbnailUrl     String   @default("")
+  duration         Float    @default(0)
+  isReel           Boolean  @default(true)
+  songId           String?
+  playlistId       String?
+  viewCount        Int      @default(0)
+  likeCount        Int      @default(0)
+  commentCount     Int      @default(0)
+  shareCount       Int      @default(0)
+  isApproved       Boolean  @default(true)
+  isBanned         Boolean  @default(false)
+  hashtags         Json     @default("[]")
+  aspectRatio      Float    @default(0.5625)
+  extra            Json     @default("{}")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model Post {
+  id           String   @id @default(uuid())
+  userId       String
+  caption      String   @default("")
+  postUrl      String   @default("")
+  mediaType    Int      @default(1)
+  likeCount    Int      @default(0)
+  commentCount Int      @default(0)
+  shareCount   Int      @default(0)
+  extra        Json     @default("{}")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model PostOrVideoComment {
+  id        String   @id @default(uuid())
+  userId    String
+  videoId   String?
+  postId    String?
+  comment   String
+  likeCount Int      @default(0)
+  extra     Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  title     String
+  message   String
+  type      Int      @default(1)
+  isRead    Boolean  @default(false)
+  extra     Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Chat {
+  id           String   @id @default(uuid())
+  senderId     String
+  receiverId   String
+  message      String   @default("")
+  messageType  Int      @default(1)
+  isRead       Boolean  @default(false)
+  date         String   @default("")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model ChatTopic {
+  id           String   @id @default(uuid())
+  senderId     String
+  receiverId   String
+  chatId       String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model LiveUser {
+  id           String   @id @default(uuid())
+  userId       String
+  liveRoomId   String   @default("")
+  channel      String   @default("")
+  viewers      Int      @default(0)
+  hearts       Int      @default(0)
+  isLive       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model LiveHistory {
+  id           String   @id @default(uuid())
+  userId       String
+  startTime    String   @default("")
+  endTime      String   @default("")
+  totalGift    Int      @default(0)
+  totalUser    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Song {
+  id           String   @id @default(uuid())
+  title        String
+  singer       String   @default("")
+  songUrl      String
+  imageUrl     String   @default("")
+  duration     Float    @default(0)
+  categoryId   String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model SongCategory {
+  id           String   @id @default(uuid())
+  name         String
+  image        String   @default("")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Playlist {
+  id           String   @id @default(uuid())
+  userId       String
+  name         String
+  description  String   @default("")
+  coverImage   String   @default("")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Gift {
+  id           String   @id @default(uuid())
+  name         String
+  coin         Int      @default(0)
+  image        String   @default("")
+  type         Int      @default(1)
+  category     Int      @default(1)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model HashTag {
+  id           String   @id @default(uuid())
+  name         String   @unique
+  useCount     Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model FollowerFollowing {
+  id           String   @id @default(uuid())
+  fromUserId   String
+  toUserId     String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model LikeHistoryOfPostOrVideo {
+  id           String   @id @default(uuid())
+  userId       String
+  videoId      String?
+  postId       String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Report {
+  id           String   @id @default(uuid())
+  userId       String
+  targetId     String
+  type         Int      @default(1)
+  reason       String   @default("")
+  description  String   @default("")
+  status       Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Setting {
+  id                           String   @id @default(uuid())
+  googlePlaySwitch             Boolean  @default(false)
+  stripeSwitch                 Boolean  @default(false)
+  stripePublishableKey         String   @default("STRIPE PUBLISHABLE KEY")
+  stripeSecretKey              String   @default("STRIPE SECRET KEY")
+  razorPaySwitch               Boolean  @default(false)
+  razorPayId                   String   @default("RAZOR PAY ID")
+  razorSecretKey               String   @default("RAZOR SECRET KEY")
+  flutterWaveId                String   @default("FLUTTER WAVE ID")
+  flutterWaveSwitch            Boolean  @default(false)
+  privacyPolicyLink            String   @default("PRIVACY POLICY LINK")
+  termsOfUsePolicyLink         String   @default("TERMS OF USE POLICY LINK")
+  zegoAppId                    String   @default("ZEGO APP ID")
+  zegoAppSignIn                String   @default("ZEGO APP SIGN IN")
+  snippeSwitch                 Boolean  @default(false)
+  snippeApiKey                 String   @default("SNIPPE API KEY")
+  snippeWebhookSigningKey      String   @default("SNIPPE WEBHOOK SIGNING KEY")
+  paymentGateway               Json     @default("[]")
+  isFakeData                   Boolean  @default(false)
+  durationOfShorts             Int      @default(0)
+  durationOfVideo              Int      @default(1800)
+  minCoinForCashOut            Int      @default(0)
+  loginBonus                   Int      @default(5000)
+  minWithdrawalRequestedCoin   Int      @default(0)
+  currency                     Json     @default("{}")
+  privateKey                   Json     @default("{}")
+  videoBanned                  Json     @default("[]")
+  sightengineUser              String   @default("API USER")
+  sightengineSecret            String   @default("API SECRET")
+  isEffectActive               Boolean  @default(false)
+  androidLicenseKey            String   @default("LICENSE KEY")
+  iosLicenseKey                String   @default("LICENSE KEY")
+  watermarkType                Int?
+  isWatermarkOn                Boolean  @default(false)
+  watermarkIcon                String   @default("")
+  deepLinkBaseUrl              String   @default("https://pamtok.com")
+  androidPackageName           String   @default("com.pamtok.app")
+  appleAppId                   String   @default("000000000")
+  withdrawalRatioCoin          Float    @default(0)
+  withdrawalRatioAmount        Float    @default(0)
+  turnSecretKey                String   @default("")
+  turnServerIp                 String   @default("")
+  googlePlayLink               String   @default("https://play.google.com/store/apps/details?id=com.pamtok.app")
+  isExperimentalBannerActive   Boolean  @default(true)
+  adCostPer1000Views           Float    @default(10)
+  adCreatorRevenuePer1000Views Float    @default(5)
+  admobSwitchAndroid           Boolean  @default(false)
+  admobSwitchIos               Boolean  @default(false)
+  admobPriority                Int      @default(50)
+  admobIntervalVideos          Int      @default(5)
+  admobIntervalPosts           Int      @default(10)
+  admobIntervalStochasticRange Int      @default(2)
+  admobMinOrganicBeforeFirstAd Int      @default(3)
+  admobMaxAdsPerSession        Int      @default(20)
+  nativeAdUnitIdAndroid        String   @default("")
+  nativeAdUnitIdIos            String   @default("")
+  interstitialAdUnitIdAndroid  String   @default("")
+  interstitialAdUnitIdIos      String   @default("")
+  rewardedAdUnitIdAndroid      String   @default("")
+  rewardedAdUnitIdIos          String   @default("")
+  bannerAdUnitIdAndroid        String   @default("")
+  bannerAdUnitIdIos            String   @default("")
+  rewardedAdCoinBonus          Int      @default(10)
+  admobInternalPercentage      Int      @default(80)
+  admobExcludedCountries       Json     @default("[]")
+  adsEnabled                   Boolean  @default(true)
+  internalAdsEnabled           Boolean  @default(true)
+  preloadDepth                 Int      @default(3)
+  autoPlayEnabled              Boolean  @default(true)
+  viewTrackingThreshold        Int      @default(2)
+  createdAt                    DateTime @default(now())
+  updatedAt                    DateTime @updatedAt
+}
+
+model GenericData {
+  id           String   @id @default(uuid())
+  collection   String
+  data         Json
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}

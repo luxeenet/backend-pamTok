@@ -25,9 +25,12 @@ socket.emit("join-live", JSON.stringify({
 To transmit video and audio, the Host and Viewer must exchange SDP (Session Description Protocol) and ICE Candidates.
 
 ### Step 1: Host Listens for New Viewers
-When a viewer joins, the server tells the Host:
+When a viewer joins, the server tells the Host with an object `{ socketId, role }`:
 ```javascript
-socket.on("user-connected", async (viewerSocketId) => {
+socket.on("user-connected", async (data) => {
+  const viewerSocketId = data.socketId; // Extract string ID
+  const role = data.role; // e.g. "viewer" or "speaker"
+  
   const pc = new RTCPeerConnection(rtcConfig);
   
   // 1. Add local stream tracks to PC
@@ -224,4 +227,11 @@ Frontend should fetch the updated `User` document after the live session to show
 ---
 
 > [!IMPORTANT]
-> **RTC Configuration**: Ensure your `rtcConfig` (iceServers) includes at least one stable STUN server (e.g., `stun:stun.l.google.com:19302`). For reliable global connections, a TURN server is highly recommended.
+> **RTC Configuration**: Ensure your `rtcConfig` (iceServers) includes at least one stable STUN server (e.g., `stun:stun.l.google.com:19302`). 
+> 
+> For reliable global connections across firewalls and symmetric NATs, setting up a **Dedicated TURN Server (Coturn)** is highly recommended.
+>
+> 📖 **[Setup Dedicated TURN Server Guide](./documentation/frontend_turn_server_setup.md)**
+> 📖 **[Frontend Integration: Dynamic TURN Credentials](./documentation/frontend_webrtc_dynamic_credentials_guide.md)**
+
+

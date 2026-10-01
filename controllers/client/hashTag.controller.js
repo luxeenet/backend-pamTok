@@ -17,27 +17,52 @@ exports.createHashTag = async (req, res) => {
       return res.status(200).json({ status: false, message: "Oops ! Invalid details." });
     }
 
-    const hashTag = req.body.hashTag.trim();
+    // Split input by space, comma, or # to extract individual hashtags
+    const tags = req.body.hashTag
+      .replace(/#/g, " ")
+      .split(/[\s,]+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length > 0);
 
-    const alreadyExist = await HashTag.findOne({ hashTag: hashTag }).lean();
+    if (tags.length === 0) {
+      return res.status(200).json({ status: false, message: "Oops ! Invalid details." });
+    }
 
-    if (alreadyExist) {
-      return res.status(200).json({
-        status: true,
-        message: "HashTag already exist.",
-        data: alreadyExist,
-      });
-    } else {
-      const newHashTag = new HashTag();
-      newHashTag.hashTag = hashTag;
-      await newHashTag.save();
+    const createdTags = [];
+    for (const tag of tags) {
+      let hashTagObj = await HashTag.findOne({ hashTag: tag });
+      if (!hashTagObj) {
+        hashTagObj = new HashTag();
+        hashTagObj.hashTag = tag;
+        await hashTagObj.save();
+      }
+      createdTags.push(hashTagObj);
+    }
 
+    // If there is only 1 hashtag, return it in the normal format
+    if (createdTags.length === 1) {
       return res.status(200).json({
         status: true,
         message: "HashTag created.",
-        data: newHashTag,
+        data: createdTags[0],
       });
     }
+
+    // For multiple hashtags, join their IDs and names with commas so that
+    // the frontend can treat it as one comma-separated value which works
+    // perfectly with the backend's split(",") when saving videos/posts.
+    const combinedData = {
+      _id: createdTags.map((t) => t._id.toString()).join(","),
+      hashTag: createdTags.map((t) => t.hashTag).join(","),
+      createdAt: createdTags[0].createdAt,
+      updatedAt: createdTags[0].updatedAt,
+    };
+
+    return res.status(200).json({
+      status: true,
+      message: "HashTags created.",
+      data: combinedData,
+    });
   } catch (error) {
     console.log(error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });
@@ -119,7 +144,7 @@ exports.videosOfHashTag = async (req, res) => {
           },
         },
         { $unwind: "$video" },
-        { $match: { "video.showInFeed": { $ne: false } } },
+        { $match: { "video.showInFeed": { $ne: false }, "video.isProcessing": { $ne: true } } },
         {
           $lookup: {
             from: "users",
@@ -176,6 +201,11 @@ exports.videosOfHashTag = async (req, res) => {
         },
         {
           $project: {
+            isReel: { $ifNull: ["$video.isReel", { $cond: { if: { $eq: ["$video.playlistId", null] }, then: true, else: false } }] },
+            playlistId: "$video.playlistId",
+            playlistTitle: "$video.playlistTitle",
+            type: "$video.type",
+            images: "$video.images",
             videoId: "$video._id",
             videoImage: "$video.videoImage",
             videoUrl: "$video.videoUrl",
@@ -212,10 +242,15 @@ exports.videosOfHashTag = async (req, res) => {
       return res.status(200).json({ status: false, message: "HashTag does not found." });
     }
 
+    const reels = videos.filter(v => v.isReel === true);
+    const playlistVideos = videos.filter(v => v.isReel === false || (v.playlistId !== null && v.playlistId !== undefined));
+
     return res.status(200).json({
       status: true,
       message: "Successfully retrieved videos with hashtag details.",
       data: videos,
+      reels: reels,
+      playlistVideos: playlistVideos
     });
   } catch (error) {
     console.log(error);
@@ -389,8 +424,8 @@ exports.getTrendingHashtags = async (req, res) => {
     const extraScoreTime = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const trendingTags = await Video.aggregate([
-      // 1. Only look at recent, active videos
-      { $match: { createdAt: { $gte: extraScoreTime }, isBanned: false, showInFeed: { $ne: false } } },
+      // 1. Only look at recent, active, and FULLY PROCESSED videos
+      { $match: { createdAt: { $gte: extraScoreTime }, isBanned: false, showInFeed: { $ne: false }, isProcessing: { $ne: true } } },
 
       // 2. Break down the hashTagId array to count each tag
       { $unwind: "$hashTagId" },

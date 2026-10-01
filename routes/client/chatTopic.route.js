@@ -12,6 +12,7 @@ route.get("/getChatList", checkAccessWithSecretKey(), ChatTopicController.getCha
 
 //search the users with chat has been done
 route.post("/chatWithUserSearch", checkAccessWithSecretKey(), ChatTopicController.chatWithUserSearch);
+route.get("/chatWithUserSearch", checkAccessWithSecretKey(), ChatTopicController.chatWithUserSearch);
 
 //get recent chat with user
 route.get("/recentChatWithUsers", checkAccessWithSecretKey(), ChatTopicController.recentChatWithUsers);

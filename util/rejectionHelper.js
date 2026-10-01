@@ -16,7 +16,7 @@ const fs = require("fs");
  * Handles rejection of content (Video or Post)
  * Deletes all associated files, data, and notifies the user.
  */
-exports.rejectContent = async (contentId, userId, type = "video") => {
+exports.rejectContent = async (contentId, userId, type = "video", reason = "nsfw") => {
     try {
         console.log(`\x1b[31m[Rejection]\x1b[0m Rejecting ${type}: ${contentId}`);
 
@@ -34,10 +34,16 @@ exports.rejectContent = async (contentId, userId, type = "video") => {
 
         // 1. Send Rejection Notification
         if (user.fcmToken) {
+            let notificationBody = `Your ${type} post was rejected due to inappropriate content (NSFW). It has been deleted automatically.`;
+
+            if (reason === "copyright") {
+                notificationBody = `Your ${type} post was rejected because it contains copyrighted brand content (e.g. TikTok, YouTube logo). It has been deleted automatically.`;
+            }
+
             sendNotification({
                 userId: user._id,
                 title: "Content Rejected",
-                body: `Your ${type} post was rejected due to inappropriate content (NSFW). It has been deleted automatically.`,
+                body: notificationBody,
                 type: "REJECTION",
                 contentId: contentId.toString(),
                 fcmToken: user.fcmToken,

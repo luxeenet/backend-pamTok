@@ -47,7 +47,15 @@ class LocalStorageProvider extends StorageProvider {
     getPublicUrl(key) {
         // Combine base URL with key
         return `${this.publicBaseUrl}/${key}`;
-    }
+     }
+
+     getOptimizedImageUrl(key, options) {
+         return this.getPublicUrl(key);
+     }
+
+     getOptimizedVideoUrl(key, options) {
+         return this.getPublicUrl(key);
+     }
 }
 
 module.exports = LocalStorageProvider;

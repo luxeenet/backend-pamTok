@@ -30,6 +30,14 @@ class StorageProvider {
     getPublicUrl(key) {
         throw new Error("Method 'getPublicUrl()' must be implemented.");
     }
+
+    getOptimizedImageUrl(key, options) {
+        return this.getPublicUrl(key);
+    }
+
+    getOptimizedVideoUrl(key, options) {
+        return this.getPublicUrl(key);
+    }
 }
 
 module.exports = StorageProvider;

@@ -1,50 +1,36 @@
-const nsfw = require("nsfwjs");
-let tf;
-try {
-    // Attempt to use the faster native node backend if available
-    tf = require("@tensorflow/tfjs-node");
-    console.log("\x1b[36m[Moderation]\x1b[0m Using TensorFlow.js Node.js (Native) backend.");
-} catch (e) {
-    // Fallback to pure JS backend
-    tf = require("@tensorflow/tfjs");
-    console.log("\x1b[33m[Moderation]\x1b[0m TensorFlow.js Node.js backend not found, falling back to CPU/WASM.");
-}
+const sightengine = require("sightengine");
 const fs = require("fs");
 const path = require("path");
 const ffmpeg = require("fluent-ffmpeg");
 
 /**
  * Moderation Service
- * Uses NSFWJS (TensorFlow.js) to detect inappropriate content.
+ * Uses Sightengine to detect inappropriate content (nudity, explicit content, violence, weapons).
  */
 class ModerationService {
     constructor() {
-        this.model = null;
         // Banned keywords for sensitive content (Balanced YouTube/Standard levels)
         this.bannedKeywords = {
             violence: ["kill", "murder", "suicide", "stab", "dead body", "gore", "blood", "beheading", "torture", "execution", "terrorism"],
             weapons: ["gun", "rifle", "pistol", "explosive", "ammunition", "ak47", "shooting"], // Removed "bomb" and "attack" as they cause false positives
             drugs: ["cocaine", "heroin", "meth", "fentanyl", "drug dealer", "ecstasy", "oxycontin"],
-            harassment: ["retard", "nigger", "faggot", "hitler", "nazi", "rape", "sexual assault"]
+            harassment: ["retard", "nigger", "faggot", "hitler", "nazi", "rape", "sexual assault"],
+            // Copyright: cross-platform watermark/domain text indicators
+            copyright: [
+                "tiktok.com", "vm.tiktok", "posted from tiktok", "originally on tiktok", "reposted from tiktok", "duet with",
+                "youtube.com", "youtu.be", "posted from youtube", "originally on youtube",
+                "instagram.com", "posted from instagram", "originally on instagram", "ig reel", "insta reel",
+                "snapchat.com", "snap.com", "posted from snapchat",
+                "facebook.com", "fb.com", "fb.watch", "posted from facebook",
+                "twitter.com", "x.com", "t.co", "posted from twitter",
+                "pinterest.com", "pin.it", "posted from pinterest"
+            ]
         };
     }
 
     async init() {
-        if (!this.model) {
-            console.log("\x1b[36m[Moderation]\x1b[0m Initializing NSFW check...");
-            try {
-                // Check if tf is loaded
-                if (!tf || !tf.version) {
-                    throw new Error("TensorFlow.js (tfjs) is not loaded. Please install @tensorflow/tfjs");
-                }
-                console.log("\x1b[36m[Moderation]\x1b[0m Loading NSFW model...");
-                this.model = await nsfw.load();
-                console.log("\x1b[32m[Moderation]\x1b[0m NSFW model loaded successfully.");
-            } catch (err) {
-                console.error("\x1b[31m[Moderation]\x1b[0m Failed to load NSFW model:", err.message);
-                console.log("\x1b[33m[Moderation]\x1b[0m Tip: Ensure nsfwjs and @tensorflow/tfjs are installed.");
-            }
-        }
+        // Sightengine client is initialized dynamically per-request to capture setting changes
+        return Promise.resolve();
     }
 
     /**
@@ -78,61 +64,53 @@ class ModerationService {
     }
 
     /**
-     * Checks if an image is NSFW
+     * Checks if an image is NSFW via Sightengine
      * @param {string} imagePath Full path to the image file
      * @returns {Promise<Object|boolean>} Prediction results if NSFW, else false
      */
     async moderateImage(imagePath) {
         try {
-            console.log(`\x1b[36m[Moderation]\x1b[0m Checking image: ${path.basename(imagePath)}`);
-            if (!this.model) await this.init();
-            if (!this.model) {
-                console.log("\x1b[33m[Moderation]\x1b[0m Model not loaded, skipping check.");
-                return false;
-            }
-
+            console.log(`\x1b[36m[Moderation]\x1b[0m Checking image via Sightengine: ${path.basename(imagePath)}`);
             if (!fs.existsSync(imagePath)) {
                 console.log(`\x1b[31m[Moderation]\x1b[0m Image not found on disk: ${imagePath}`);
                 return false;
             }
 
-            const buffer = fs.readFileSync(imagePath);
+            const apiUser = process.env.SIGHTENGINE_USER || (global.settingJSON && global.settingJSON.sightengineUser) || "1692389236";
+            const apiSecret = process.env.SIGHTENGINE_SECRET || (global.settingJSON && global.settingJSON.sightengineSecret) || "QgQAPZMLKVJmfzGXxNQzXbUEtGrP2KAA";
 
-            let imageTensor;
-            // 1. Try native TensorFlow.js decoding (requires tfjs-node)
-            if (tf.node && tf.node.decodeImage) {
-                imageTensor = tf.node.decodeImage(buffer, 3);
-            } else {
-                // 2. Fallback: Use FFmpeg to get raw pixels (Pure JS/FFmpeg approach)
-                console.log("\x1b[36m[Moderation]\x1b[0m tf.node.decodeImage missing, using FFmpeg fallback...");
-                imageTensor = await this._decodeImageWithFFmpeg(imagePath);
+            const client = sightengine(apiUser, apiSecret);
+            const result = await client.check(["nudity", "weapon", "violence"]).set_file(imagePath);
+
+            if (!result || result.status !== "success") {
+                console.warn(`\x1b[33m[Moderation]\x1b[0m Sightengine API request failed or returned error:`, result);
+                return false;
             }
 
-            if (!imageTensor) {
-                throw new Error("Failed to decode image into tensor.");
-            }
+            // Extract probability metrics
+            const nudityRaw = (result.nudity && result.nudity.raw) || 0;
+            const nudityPartial = (result.nudity && result.nudity.partial) || 0;
+            const weaponProb = (result.weapon && result.weapon.weapon) || 0;
+            const violenceProb = (result.violence && result.violence.prob) || 0;
 
-            const predictions = await this.model.classify(imageTensor);
-            imageTensor.dispose();
+            console.log(`[Sightengine] Nudity Raw: ${nudityRaw}, Partial: ${nudityPartial}, Weapon: ${weaponProb}, Violence: ${violenceProb}`);
 
-            // Thresholds for banning content - YouTube Standard (Balanced)
-            // INCREASED to 0.85 to reduce false positives as requested
-            const thresholds = {
-                "Porn": 0.85,
-                "Hentai": 0.85,
-                //"Sexy":0.85
-            };
+            const threshold = 0.85;
+            const reasons = [];
+            if (nudityRaw >= threshold) reasons.push(`nudity_raw (${(nudityRaw * 100).toFixed(1)}%)`);
+            if (nudityPartial >= threshold) reasons.push(`nudity_partial (${(nudityPartial * 100).toFixed(1)}%)`);
+            if (weaponProb >= threshold) reasons.push(`weapon (${(weaponProb * 100).toFixed(1)}%)`);
+            if (violenceProb >= threshold) reasons.push(`violence (${(violenceProb * 100).toFixed(1)}%)`);
 
-            const nsfwMatches = predictions.filter(p =>
-                thresholds[p.className] && p.probability > thresholds[p.className]
-            );
-
-            const isNSFW = nsfwMatches.length > 0;
-            if (isNSFW) {
-                console.log(`\x1b[31m[Moderation]\x1b[0m NSFW detected in ${path.basename(imagePath)}:`,
-                    nsfwMatches.map(m => `${m.className} (${(m.probability * 100).toFixed(1)}%)`).join(", ")
-                );
-                return { isNSFW: true, predictions: nsfwMatches };
+            if (reasons.length > 0) {
+                console.log(`\x1b[31m[Moderation]\x1b[0m NSFW detected: ${reasons.join(", ")}`);
+                const maxProb = Math.max(nudityRaw, nudityPartial, weaponProb, violenceProb);
+                return {
+                    isNSFW: true,
+                    predictions: [
+                        { className: reasons[0], probability: maxProb }
+                    ]
+                };
             }
 
             return false;
@@ -142,53 +120,6 @@ class ModerationService {
         }
     }
 
-    /**
-     * Decoding fallback using FFmpeg to extract raw RGB bytes
-     * @private
-     */
-    async _decodeImageWithFFmpeg(imagePath) {
-        return new Promise((resolve, reject) => {
-            // 1. Get dimensions using ffprobe
-            ffmpeg.ffprobe(imagePath, (err, metadata) => {
-                if (err) return reject(new Error("FFprobe failed: " + err.message));
-
-                const videoStream = metadata.streams.find(s => s.codec_type === "video");
-                if (!videoStream) return reject(new Error("No image stream found"));
-
-                const { width, height } = videoStream;
-                const bufferSize = width * height * 3;
-                const buffer = Buffer.alloc(bufferSize);
-                let offset = 0;
-
-                // 2. Extract raw RGB24 data
-                const process = ffmpeg(imagePath)
-                    .outputOptions([
-                        "-f rawvideo",
-                        "-pix_fmt rgb24",
-                        "-vframes 1"
-                    ])
-                    .on("error", (err) => reject(new Error("FFmpeg raw extraction failed: " + err.message)))
-                    .pipe();
-
-                process.on("data", (chunk) => {
-                    if (offset + chunk.length <= bufferSize) {
-                        chunk.copy(buffer, offset);
-                        offset += chunk.length;
-                    }
-                });
-
-                process.on("end", () => {
-                    try {
-                        // Convert buffer to 3D Tensor [height, width, 3]
-                        const tensor = tf.tensor3d(new Uint8Array(buffer), [height, width, 3], "int32");
-                        resolve(tensor);
-                    } catch (err) {
-                        reject(err);
-                    }
-                });
-            });
-        });
-    }
 
     /**
      * Checks if a video is NSFW by extracting and analyzing frames
@@ -210,12 +141,12 @@ class ModerationService {
             tempDir = path.join(path.dirname(videoPath), "nsfw_temp_" + Date.now());
             if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir);
 
-            // Extract frames at regular intervals (Balanced count for YouTube standard)
-            // Using 224x224 (Native NSFWJS size) for faster processing
+            // Extract frames at regular intervals (Maximum of 5 frames per video)
+            // Using 224x224 for faster processing
             await new Promise((resolve, reject) => {
                 ffmpeg(videoPath)
                     .screenshots({
-                        count: 8, // Increased count slightly for better consensus coverage
+                        count: 5, // Exactly 5 frames
                         folder: tempDir,
                         filename: "frame-%i.jpg",
                         size: "224x224"
@@ -229,11 +160,13 @@ class ModerationService {
 
             const frames = fs.readdirSync(tempDir);
 
-            // PERFORMANCE: Process all frames in PARALLEL
-            const results = await Promise.all(frames.map(frame => {
+            // PERFORMANCE: Process frames SEQUENTIALLY to prevent memory spikes
+            const results = [];
+            for (const frame of frames) {
                 const framePath = path.join(tempDir, frame);
-                return this.moderateImage(framePath);
-            }));
+                const result = await this.moderateImage(framePath);
+                results.push(result);
+            }
 
             // CONSENSUS LOGIC (SIE 3.0): Reduce false positives
             // Rules: 

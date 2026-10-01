@@ -14,6 +14,7 @@ class CloudflareR2Provider extends StorageProvider {
         this.s3 = new S3Client({
             region: "auto",
             endpoint: config.endpoint,
+            forcePathStyle: true,
             credentials: {
                 accessKeyId: config.accessKey,
                 secretAccessKey: config.secretKey,
@@ -75,6 +76,27 @@ class CloudflareR2Provider extends StorageProvider {
     getPublicUrl(key) {
         // CDN URL + Key
         return `${this.publicBaseUrl}/${key}`;
+    }
+
+    getOptimizedImageUrl(key, options = {}) {
+        const params = [];
+        if (options.width) params.push(`width=${options.width}`);
+        if (options.height) params.push(`height=${options.height}`);
+        if (options.quality) params.push(`quality=${options.quality}`);
+        params.push("format=auto"); // auto format (WebP/AVIF)
+        
+        const paramString = params.join(",");
+        return `${this.publicBaseUrl}/cdn-cgi/image/${paramString}/${key}`;
+    }
+
+    getOptimizedVideoUrl(key, options = {}) {
+        const params = ["mode=video"];
+        if (options.width) params.push(`width=${options.width}`);
+        if (options.height) params.push(`height=${options.height}`);
+        if (options.quality) params.push(`quality=${options.quality}`);
+        
+        const paramString = params.join(",");
+        return `${this.publicBaseUrl}/cdn-cgi/media/${paramString}/${key}`;
     }
 }
 

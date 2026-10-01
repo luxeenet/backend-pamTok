@@ -5,6 +5,7 @@ const searchHistorySchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     userSearchString: { type: String, default: null },
     hashTagSearchString: { type: String, default: null },
+    keyword: { type: String, default: null },
   },
   {
     timestamps: true,

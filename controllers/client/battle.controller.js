@@ -1,7 +1,10 @@
 const Video = require("../../models/video.model");
 const BattleVote = require("../../models/battleVote.model");
 const User = require("../../models/user.model");
+const History = require("../../models/history.model");
+const { HISTORY_TYPE } = require("../../types/constant");
 const Notification = require("../../models/notification.model");
+const { generateHistoryUniqueId } = require("../../util/generateHistoryUniqueId");
 const { sendNotification } = require("../../util/notificationHelper");
 const storageService = require("../../services/storage/StorageService");
 const mongoose = require("mongoose");
@@ -9,6 +12,9 @@ const ffmpeg = require("fluent-ffmpeg");
 const path = require("path");
 const fs = require("fs");
 const AIClassificationService = require("../../services/aiClassification.service");
+const VideoProcessingService = require("../../services/videoProcessing.service");
+const { deleteFiles } = require("../../util/deletefile");
+
 
 // Reusable functions
 const runOptimization = (input, output, height, maxRate) => {
@@ -35,14 +41,13 @@ const runOptimization = (input, output, height, maxRate) => {
 const generateThumbnail = (input, output) => {
     return new Promise((resolve, reject) => {
         ffmpeg(input)
-            .screenshots({
-                timestamps: [1],
-                filename: path.basename(output),
-                folder: path.dirname(output),
-                size: '480x?'
-            })
+            .outputOptions([
+                "-ss 0.5",     // Seek to 0.5s to avoid initial black/blank frames
+                "-vframes 1"   // Extract exactly 1 frame
+            ])
             .on("end", () => resolve())
-            .on("error", (err) => reject(err));
+            .on("error", (err) => reject(err))
+            .save(output);
     });
 };
 
@@ -78,9 +83,23 @@ exports.acceptBattle = async (req, res, next) => {
             return res.status(200).json({ status: false, message: "You are not the designated challenger for this battle." });
         }
 
+        if (video.wagerCoins && video.wagerCoins > 0) {
+            if (user.coin < video.wagerCoins) {
+                if (req.files) deleteFiles(req.files);
+                return res.status(200).json({
+                    status: false,
+                    message: "Insufficient coins to match this challenge. Please recharge your wallet.",
+                    rechargeRequired: true
+                });
+            }
+            user.coin -= video.wagerCoins;
+            await user.save();
+        }
+
         // Set immediate info
         video.battleStatus = "active";
-        video.battleEndTime = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours from now
+        const durationHours = video.battleDurationHours || 24;
+        video.battleEndTime = new Date(Date.now() + durationHours * 60 * 60 * 1000);
         video.challengerId = user._id; // Ensure for Open battles
         video.challengerCaption = req.body.caption || "";
         video.challengerVideoUrl = ""; // Placeholder
@@ -94,24 +113,25 @@ exports.acceptBattle = async (req, res, next) => {
         });
 
         // --- BACKGROUND PROCESSING ---
+        const protocol = req.headers["x-forwarded-proto"] || req.protocol;
+        const apiBaseUrl = (protocol === "http" ? "https" : protocol) + "://" + req.get("host");
         setImmediate(async () => {
             const originalVideoPath = req.files.videoUrl[0].path;
             const timestamp = Date.now();
 
-            const fileName480 = `storage/challenger_480p_${timestamp}.mp4`;
-            const fileName360 = `storage/challenger_360p_${timestamp}.mp4`;
-            const fileName240 = `storage/challenger_240p_${timestamp}.mp4`;
             const fileNameThumb = `storage/challenger_thumb_${timestamp}.jpg`;
-
-            const optimizedPath480 = path.resolve(fileName480);
-            const optimizedPath360 = path.resolve(fileName360);
-            const optimizedPath240 = path.resolve(fileName240);
             const thumbPath = path.resolve(fileNameThumb);
+
+            VideoProcessingService.emitProgress(user._id, video._id, "processing", 10, "Uploading & generating thumbnail...");
 
             try {
                 if (req?.files?.videoImage) {
                     const uploadResult = await storageService.uploadFile(req.files.videoImage[0], "videos/images");
-                    video.challengerVideoImage = uploadResult.url;
+                    if (process.env.STORAGE_DRIVER === "r2") {
+                        video.challengerVideoImage = storageService.getOptimizedImageUrl(uploadResult.key, { width: 720, quality: 75 });
+                    } else {
+                        video.challengerVideoImage = uploadResult.url;
+                    }
                 } else {
                     await generateThumbnail(originalVideoPath, thumbPath);
                     const uploadResult = await storageService.uploadFile({
@@ -119,27 +139,40 @@ exports.acceptBattle = async (req, res, next) => {
                         filename: path.basename(thumbPath),
                         mimetype: "image/jpeg"
                     }, "videos/images");
-                    video.challengerVideoImage = uploadResult.url;
+                    if (process.env.STORAGE_DRIVER === "r2") {
+                        video.challengerVideoImage = storageService.getOptimizedImageUrl(uploadResult.key, { width: 720, quality: 75 });
+                    } else {
+                        video.challengerVideoImage = uploadResult.url;
+                    }
                 }
                 await video.save();
 
-                await Promise.all([
-                    runOptimization(originalVideoPath, optimizedPath480, 480, "850k"),
-                    runOptimization(originalVideoPath, optimizedPath360, 360, "500k"),
-                    runOptimization(originalVideoPath, optimizedPath240, 240, "300k")
-                ]);
+                // Create Agora RTC Live Battle session for Real-Time Streaming
+                const agoraHelper = require("../../util/agoraHelper");
+                const { RtcRole } = require("agora-access-token");
+                const liveChannelName = `liveBattle_${video._id}`;
 
-                const [res480, res360, res240] = await Promise.all([
-                    storageService.uploadFile({ path: optimizedPath480, filename: path.basename(fileName480), mimetype: "video/mp4" }, "videos/urls"),
-                    storageService.uploadFile({ path: optimizedPath360, filename: path.basename(fileName360), mimetype: "video/mp4" }, "videos/urls"),
-                    storageService.uploadFile({ path: optimizedPath240, filename: path.basename(fileName240), mimetype: "video/mp4" }, "videos/urls"),
-                ]);
-
-                video.challengerVideoUrl = res480.url;
-                video.challengerVideoUrlMedium = res360.url;
-                video.challengerVideoUrlLow = res240.url;
+                video.isLiveBattle = true;
+                video.liveChannelName = liveChannelName;
+                video.creatorAgoraToken = agoraHelper.generateRtcToken(liveChannelName, RtcRole.PUBLISHER, 0);
+                video.challengerAgoraToken = agoraHelper.generateRtcToken(liveChannelName, RtcRole.PUBLISHER, 0);
+                video.battleStatus = "active";
+                video.battleEndTime = dayjs().add(video.battleDurationHours || 24, "hour").toDate();
 
                 await video.save();
+
+                // Broadcast real-time Socket event to all viewers in the room
+                if (global.io) {
+                    global.io.emit("liveBattleStarted", {
+                        battleId: video._id.toString(),
+                        liveChannelName,
+                        creatorId: video.userId,
+                        challengerId: video.challengerId,
+                        creatorToken: video.creatorAgoraToken,
+                        challengerToken: video.challengerAgoraToken,
+                        agoraAppId: process.env.AGORA_APP_ID || "",
+                    });
+                }
 
                 const creator = await User.findById(video.userId);
                 if (creator && creator.fcmToken) {
@@ -158,12 +191,14 @@ exports.acceptBattle = async (req, res, next) => {
                     });
                 }
 
-                [optimizedPath480, optimizedPath360, optimizedPath240, thumbPath, originalVideoPath].forEach(p => {
+                // Clean up temporary local files
+                [thumbPath, originalVideoPath].forEach(p => {
                     if (fs.existsSync(p)) fs.unlinkSync(p);
                 });
 
             } catch (err) {
-                console.error(err);
+                console.error("[Challenger HLS Processing Error]:", err);
+                VideoProcessingService.emitProgress(user._id, video._id, "failed", 0, "Challenge video processing failed.");
             }
         });
 
@@ -237,12 +272,13 @@ exports.getPendingChallenges = async (req, res, next) => {
 
 exports.voteBattle = async (req, res, next) => {
     try {
-        if (!req.query.userId || !req.body.videoId || !req.body.votedFor) {
+        const userId = req.query.userId || req.body.userId;
+        const videoId = req.body.videoId || req.query.videoId;
+        const votedFor = req.body.votedFor || req.query.votedFor;
+
+        if (!userId || !videoId || !votedFor) {
             return res.status(200).json({ status: false, message: "Missing required fields." });
         }
-
-        const { userId } = req.query;
-        const { videoId, votedFor } = req.body;
 
         if (!["creator", "challenger"].includes(votedFor)) {
             return res.status(200).json({ status: false, message: "Invalid votedFor value." });
@@ -278,9 +314,20 @@ exports.voteBattle = async (req, res, next) => {
 
         // Increment count on Video document
         const updateField = votedFor === "creator" ? "creatorVotes" : "challengerVotes";
+        const targetUserId = votedFor === "creator" ? video.userId : video.challengerId;
+        const opponentUserId = votedFor === "creator" ? video.challengerId : video.userId;
+
+        // Apply Shield: If opponent is shielded, prevent vote
+        if (video.shieldEndTime && video.shieldEndTime > Date.now() && String(video.shieldUserId) === String(opponentUserId)) {
+            return res.status(200).json({ status: false, message: "Opponent's vote count is protected by a Shield!" });
+        }
+
+        // Apply Double Damage: If target has double damage, increment by 2
+        const voteCount = (video.doubleDamageEndTime && video.doubleDamageEndTime > Date.now() && String(video.doubleDamageUserId) === String(targetUserId)) ? 2 : 1;
+
         const updatedVideo = await Video.findByIdAndUpdate(
             videoId,
-            { $inc: { [updateField]: 1 } },
+            { $inc: { [updateField]: voteCount } },
             { new: true }
         );
 
@@ -289,20 +336,113 @@ exports.voteBattle = async (req, res, next) => {
             global.io.emit("battle:update", {
                 videoId: videoId,
                 creatorVotes: updatedVideo.creatorVotes,
-                challengerVotes: updatedVideo.challengerVotes
+                challengerVotes: updatedVideo.challengerVotes,
+                votedFor: votedFor,
+                userId: userId,
+                animationTrigger: "amazing" // Signals the frontend to play the "Amazing" animation
             });
         }
 
         return res.status(200).json({
             status: true,
-            message: "Vote cast successfully.",
+            message: "Vote cast successfully! Get ready for the Hype! 🔥",
             data: {
                 creatorVotes: updatedVideo.creatorVotes,
-                challengerVotes: updatedVideo.challengerVotes
+                challengerVotes: updatedVideo.challengerVotes,
+                isVoted: true,
+                votedFor: votedFor,
+                animationTrigger: "amazing"
             }
         });
     } catch (error) {
         console.log(error);
+        return res.status(500).json({ status: false, message: "Internal Server Error" });
+    }
+};
+
+exports.applyPowerUp = async (req, res, next) => {
+    try {
+        const userId = req.query.userId || req.body.userId;
+        const videoId = req.body.videoId || req.query.videoId;
+        const powerUpType = req.body.powerUpType || req.query.powerUpType;
+        const targetUserId = req.body.targetUserId || req.query.targetUserId;
+
+        if (!userId || !videoId || !powerUpType || !targetUserId) {
+            return res.status(200).json({ status: false, message: "Missing required fields." });
+        }
+
+        const user = await User.findById(userId);
+        if (!user || user.isBlock) {
+            return res.status(200).json({ status: false, message: "User not found or blocked." });
+        }
+
+        const video = await Video.findById(videoId);
+        if (!video || !video.isReelBattle || video.battleStatus !== "active") {
+            return res.status(200).json({ status: false, message: "Battle not active." });
+        }
+
+        // Costs: Fire Up (50 coins), others (20 coins)
+        const powerUpCost = powerUpType === "fireUp" ? 50 : 20;
+
+        if (user.coin < powerUpCost) {
+            return res.status(200).json({ status: false, message: "Not enough coins." });
+        }
+
+        if (powerUpType === "shield") {
+            video.shieldEndTime = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
+            video.shieldUserId = targetUserId;
+        } else if (powerUpType === "doubleDamage") {
+            video.doubleDamageEndTime = new Date(Date.now() + 60 * 1000); // 60 seconds
+            video.doubleDamageUserId = targetUserId;
+        } else if (powerUpType === "fireUp") {
+            // "Fire Up" adds 10 votes immediately
+            const updateField = String(video.userId) === String(targetUserId) ? "creatorVotes" : "challengerVotes";
+            video[updateField] += 10;
+
+            // Notify target user
+            const targetUser = await User.findById(targetUserId);
+            if (targetUser && targetUser.fcmToken) {
+                sendNotification({
+                    userId: targetUser._id,
+                    title: "Fired Up! 🔥",
+                    body: `${user.name} Fired Up your Reel Battle with 10 extra votes!`,
+                    type: "REEL_BATTLE",
+                    contentId: video._id.toString(),
+                    senderId: user._id,
+                    senderName: user.name,
+                    senderImage: user.image || "",
+                    ownerId: video.userId,
+                    fcmToken: targetUser.fcmToken,
+                });
+            }
+        } else {
+            return res.status(200).json({ status: false, message: "Invalid powerUpType." });
+        }
+
+        user.coin -= powerUpCost;
+        await Promise.all([
+            user.save(),
+            video.save(),
+            History.create({
+                coin: powerUpCost,
+                type: HISTORY_TYPE.BATTLE_POWERUP,
+                uniqueId: generateHistoryUniqueId(),
+                date: new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+                reason: `Applied Power-up: ${powerUpType}`
+            })
+        ]);
+
+        if (global.io) {
+            global.io.emit("battle:powerup", {
+                videoId: videoId.toString(),
+                powerUpType,
+                targetUserId: targetUserId.toString()
+            });
+        }
+
+        return res.status(200).json({ status: true, message: "Power-up applied safely!" });
+    } catch (error) {
+        console.log("Error in applyPowerUp: ", error);
         return res.status(500).json({ status: false, message: "Internal Server Error" });
     }
 };

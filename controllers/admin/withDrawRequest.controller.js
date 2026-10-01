@@ -134,28 +134,33 @@ exports.acceptWithdrawalRequest = async (req, res) => {
 
     //checks if the user has an fcmToken
     if (user.fcmToken && user.fcmToken !== null) {
-      const adminPromise = await admin;
+      try {
+        const firebaseAdmin = await admin();
+        if (firebaseAdmin) {
+          const payload = {
+            token: user.fcmToken,
+            notification: {
+              title: "💰 Withdrawal Approved! 💰",
+              body: `Great news! Your withdrawal request for ${request.coin} coins has been approved and paid. Check your account!`,
+            },
+            data: {
+              type: "WITHDRAWREQUEST",
+            },
+          };
 
-      const payload = {
-        token: user.fcmToken,
-        notification: {
-          title: "🔔 Withdrawal Request Accepted! 🔔",
-          body: "Good news! Your withdrawal request has been accepted and is being processed. Thank you for using our service!",
-        },
-        data: {
-          type: "WITHDRAWREQUEST",
-        },
-      };
-
-      adminPromise
-        .messaging()
-        .send(payload)
-        .then((response) => {
-          console.log("Successfully sent with response: ", response);
-        })
-        .catch((error) => {
-          console.log("Error sending message:      ", error);
-        });
+          firebaseAdmin
+            .messaging()
+            .send(payload)
+            .then((response) => {
+              console.log("Successfully sent with response: ", response);
+            })
+            .catch((error) => {
+              console.log("Error sending message:      ", error);
+            });
+        }
+      } catch (fcmError) {
+        console.log("FCM Notification Error (Accept): ", fcmError);
+      }
     }
   } catch (error) {
     console.log(error);
@@ -221,28 +226,35 @@ exports.declineWithdrawalRequest = async (req, res) => {
 
     //checks if the user has an fcmToken
     if (user.fcmToken && user.fcmToken !== null) {
-      const adminPromise = await admin;
+      try {
+        const firebaseAdmin = await admin();
+        if (firebaseAdmin) {
+          const payload = {
+            token: user.fcmToken,
+            notification: {
+              title: "❌ Withdrawal Declined ❌",
+              body: reason.toLowerCase().includes("bonus")
+                ? "It looks like you tried to withdraw register bonus coins, which are for internal use only. Keep playing to earn withdrawable rewards!"
+                : `Your withdrawal request was declined. Reason: ${reason}. Please contact support if you have questions.`,
+            },
+            data: {
+              type: "WITHDRAWREQUEST",
+            },
+          };
 
-      const payload = {
-        token: user.fcmToken,
-        notification: {
-          title: "🔔 Withdrawal Request Declined! 🔔",
-          body: "We're sorry, but your withdrawal request has been declined. Please contact support for more information.",
-        },
-        data: {
-          type: "WITHDRAWREQUEST",
-        },
-      };
-
-      adminPromise
-        .messaging()
-        .send(payload)
-        .then((response) => {
-          console.log("Successfully sent with response: ", response);
-        })
-        .catch((error) => {
-          console.log("Error sending message:      ", error);
-        });
+          firebaseAdmin
+            .messaging()
+            .send(payload)
+            .then((response) => {
+              console.log("Successfully sent with response: ", response);
+            })
+            .catch((error) => {
+              console.log("Error sending message:      ", error);
+            });
+        }
+      } catch (fcmError) {
+        console.log("FCM Notification Error (Decline): ", fcmError);
+      }
     }
   } catch (error) {
     console.log(error);

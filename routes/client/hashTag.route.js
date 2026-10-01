@@ -18,7 +18,7 @@ route.get("/videosOfHashTag", checkAccessWithSecretKey(), HashTagController.vide
 
 //trendings of hashtag
 
-router.get("/trending", HashtagController.getTrendingHashtags);
+route.get("/trending", HashTagController.getTrendingHashtags);
 
 //get particular hashTag's post
 route.get("/postsOfHashTag", checkAccessWithSecretKey(), HashTagController.postsOfHashTag);

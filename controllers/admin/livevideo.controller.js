@@ -31,12 +31,12 @@ exports.uploadLivevideo = async (req, res, next) => {
       return res.status(200).json({ status: false, message: "you are blocked by the admin." });
     }
 
-    if (!settingJSON) {
+    if (!global.settingJSON) {
       if (req.files) deleteFiles(req.files);
       return res.status(200).json({ status: false, message: "Setting does not found!" });
     }
 
-    if (settingJSON.durationOfShorts < parseInt(req.body.videoTime)) {
+    if (global.settingJSON.durationOfShorts < parseInt(req.body.videoTime)) {
       if (req.files) deleteFiles(req.files);
       return res.status(200).json({ status: false, message: "your duration of Video greater than decided by the admin." });
     }

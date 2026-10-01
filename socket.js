@@ -736,6 +736,11 @@ const ChatRequest = require("./models/chatRequest.model");
 const admin = require("./util/privateKey");
 const { sendNotification } = require("./util/notificationHelper");
 
+const {
+  isMongoReady,
+  getMongoStateName,
+} = require("./util/connection");
+
 //moment
 const moment = require("moment");
 
@@ -745,27 +750,257 @@ const mongoose = require("mongoose");
 //generateHistoryUniqueId
 const { generateHistoryUniqueId } = require("./util/generateHistoryUniqueId");
 
-io.on("connection", async (socket) => {
-  console.log("Socket Connection done Client ID: ", socket.id);
-  console.log("socket.connected:                 ", socket.connected);
-  console.log("Current rooms:", socket.rooms);
-  console.log("socket.handshake.query", socket.handshake.query);
+function ensureMongoForSocket(socket, operation = "database operation") {
+  if (isMongoReady()) {
+    return true;
+  }
 
-  const { globalRoom } = socket.handshake.query;
-  console.log("globalRoom", globalRoom);
+  console.warn(
+    `[Socket] ${operation} skipped because MongoDB is ${getMongoStateName()}.`
+  );
 
-  const id = globalRoom && globalRoom.split(":")[1];
-  console.log("socket connected with userId:   ", id);
+  try {
+    socket.emit("databaseUnavailable", {
+      status: false,
+      message: "Database temporarily unavailable. Please retry.",
+      code: "DATABASE_UNAVAILABLE",
+    });
+  } catch (error) {
+    console.error(
+      "[Socket] Failed to notify client about database availability:",
+      error?.message || error
+    );
+  }
 
-  socket.join(globalRoom);
+  return false;
+}
 
-  if (globalRoom) {
-    const user = await User.findById(id);
+/**
+ * Emit unread counts to a specific user via socket
+ */
+const emitBadgeCounts = async (userId) => {
+  try {
+    if (!userId || !global.io) return;
+    if (!isMongoReady()) {
+      console.warn(`[Socket] emitBadgeCounts skipped because MongoDB is ${getMongoStateName()}.`);
+      return;
+    }
+
+    const objUserId = new mongoose.Types.ObjectId(userId);
+
+    const [unreadMessageRequestCount, chatTopics] = await Promise.all([
+      ChatRequestTopic.countDocuments({ status: 1, receiverUserId: objUserId }),
+      ChatTopic.find({
+        $or: [
+          { senderUserId: objUserId, isDeletedBySender: false },
+          { receiverUserId: objUserId, isDeletedByReceiver: false },
+        ],
+        isAccepted: true,
+      }),
+    ]);
+
+    const unreadChatCount = await Chat.countDocuments({
+      chatTopicId: { $in: chatTopics.map((topic) => topic._id) },
+      senderUserId: { $ne: objUserId },
+      isRead: false,
+    });
+
+    const data = {
+      totalUnreadMessages: unreadChatCount || 0,
+      totalPendingRequests: unreadMessageRequestCount || 0,
+    };
+
+    global.io.in("globalRoom:" + userId.toString()).emit("badgeCount", data);
+    console.log(`[Socket] Badge counts emitted for user ${userId}:`, data);
+  } catch (error) {
+    console.error("Error emitting badge counts:", error);
+  }
+};
+global.emitBadgeCounts = emitBadgeCounts;
+/** 
+ * Emit video engagement counts to a specific video room
+ * Used for real-time views, likes, and comments syncing
+ */
+const emitVideoUpdate = async (videoId, data) => {
+  try {
+    if (!videoId || !global.io) return;
+    global.io.in("videoRoom:" + videoId.toString()).emit("video:updateCount", { videoId, ...data });
+    console.log(`[Socket] Video update emitted for ${videoId}:`, data);
+  } catch (error) {
+    console.error("Error emitting video update:", error);
+  }
+};
+global.emitVideoUpdate = emitVideoUpdate;
+
+/**
+ * Robust room joining for messaging and global events
+ */
+const joinUserRoom = async (socket, userId) => {
+  if (!ensureMongoForSocket(socket, "joinUserRoom")) {
+    return;
+  }
+  try {
+    if (!userId) return;
+
+    // Handle both "userID" and "globalRoom:userID" formats
+    const cleanId = userId.includes(":") ? userId.split(":")[1] : userId;
+    if (!cleanId || !mongoose.Types.ObjectId.isValid(cleanId)) return;
+    const formattedGlobalRoom = "globalRoom:" + cleanId;
+
+    socket.join(formattedGlobalRoom);
+    socket.userId = cleanId; // Store for disconnect handling
+
+    console.log(`[Socket] Client ${socket.id} joined room: ${formattedGlobalRoom}`);
+
+    const user = await User.findById(cleanId);
     if (user) {
       user.isOnline = true;
       await user.save();
     }
+
+    // Immediate state synchronization on join
+    emitBadgeCounts(cleanId);
+
+  } catch (error) {
+    console.error("Error in joinUserRoom:", error);
   }
+};
+
+// io initialization from global
+const io = global.io;
+
+io.on("connection", async (socket) => {
+  console.log("Socket Connection done Client ID: ", socket.id);
+
+  // Extract from handshake query if provided
+  const { globalRoom, userId } = socket.handshake.query;
+  const initialId = userId || (globalRoom && globalRoom.split(":")[1]) || globalRoom;
+  const id = initialId;
+
+  if (initialId) {
+    await joinUserRoom(socket, initialId);
+  }
+
+  /**
+   * Explicitly join/register a user room after connection
+   * Helpful for app updates, login events, or cache clears
+   */
+  socket.on("join", async (data) => {
+    const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+    const joinId = parsedData.userId || parsedData.globalRoom;
+    if (joinId) {
+      await joinUserRoom(socket, joinId);
+    }
+  });
+
+  socket.on("registerUser", async (data) => {
+    const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+    const regId = parsedData.userId || parsedData.globalRoom;
+    if (regId) {
+      await joinUserRoom(socket, regId);
+    }
+  });
+
+  /**
+   * Join a specific chat room for active messaging
+   * Prevents messages from leaking into unrelated chats
+   */
+  socket.on("joinChat", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      if (parsedData.chatTopicId) {
+        socket.join("chatRoom:" + parsedData.chatTopicId);
+        console.log(`[Socket] ${socket.id} joined chatRoom:${parsedData.chatTopicId}`);
+      }
+    } catch (err) {
+      console.error("joinChat Error:", err);
+    }
+  });
+
+  /**
+   * Leave a specific chat room
+   */
+  socket.on("leaveChat", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      if (parsedData.chatTopicId) {
+        socket.leave("chatRoom:" + parsedData.chatTopicId);
+        console.log(`[Socket] ${socket.id} left chatRoom:${parsedData.chatTopicId}`);
+      }
+    } catch (err) {
+      console.error("leaveChat Error:", err);
+    }
+  });
+
+  /**
+   * REEL/VIDEO REAL-TIME SYNC
+   * Join a room for a specific reel to receive live count updates
+   */
+  socket.on("joinVideo", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      if (parsedData.videoId) {
+        socket.join("videoRoom:" + parsedData.videoId);
+        console.log(`[Socket] ${socket.id} joined videoRoom:${parsedData.videoId}`);
+      }
+    } catch (err) {
+      console.error("joinVideo Error:", err);
+    }
+  });
+
+  socket.on("leaveVideo", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      if (parsedData.videoId) {
+        socket.leave("videoRoom:" + parsedData.videoId);
+        console.log(`[Socket] ${socket.id} left videoRoom:${parsedData.videoId}`);
+      }
+    } catch (err) {
+      console.error("leaveVideo Error:", err);
+    }
+  });
+
+  // --- TYPING INDICATORS ---
+  socket.on("typing", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      if (parsedData.receiverId) {
+        io.in("globalRoom:" + parsedData.receiverId).emit("typing", parsedData);
+      }
+    } catch (err) {
+      console.error("Typing Event Error:", err);
+    }
+  });
+
+  socket.on("stopTyping", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      if (parsedData.receiverId) {
+        io.in("globalRoom:" + parsedData.receiverId).emit("stopTyping", parsedData);
+      }
+    } catch (err) {
+      console.error("StopTyping Event Error:", err);
+    }
+  });
+
+  // --- MESSAGE STATUS UPDATE (DELIVERY/READ RECIPIENTS) ---
+  socket.on("messageStatusUpdate", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+
+      // Update logic if needed, then broadcast to the other user
+      // Usually the sender needs to know if the receiver read it.
+      if (parsedData.receiverId) {
+        io.in("globalRoom:" + parsedData.receiverId).emit("messageStatusUpdate", parsedData);
+      }
+    } catch (err) {
+      console.error("MessageStatusUpdate Event Error:", err);
+    }
+  });
+
+
+  // ... (rest of the socket handlers like liveRoomConnect, gift, etc. remain unchanged or updated as needed)
+
 
 
 
@@ -934,13 +1169,19 @@ io.on("connection", async (socket) => {
   //   }
   // });
 
-  // chat
+  // chat (Standardized Real-Time Messaging)
   socket.on("message", async (data) => {
     try {
-      console.log("data in message =====================================  ", data);
+      console.log("data in message: ", data);
+      const parseData = typeof data === "string" ? JSON.parse(data) : data;
 
-      const parseData = JSON.parse(data);
-      console.log("parseData", parseData);
+      if (!parseData?.senderUserId || !parseData?.receiverUserId || !parseData?.chatTopicId) {
+        console.error("[Socket] Invalid message data received:", parseData);
+        return;
+      }
+
+      const messageType = Number(parseData.messageType) || 1;
+      const isMedia = [2, 3, 4, 5, 6, 7, 8, 9, 10].includes(messageType);
 
       const [follow, chatTopic] = await Promise.all([
         FollowerFollowing.findOne({ fromUserId: parseData?.senderUserId, toUserId: parseData?.receiverUserId }),
@@ -949,157 +1190,312 @@ io.on("connection", async (socket) => {
           .populate("receiverUserId", "_id name userName image fcmToken isBlock"),
       ]);
 
-      // 1. Logic for Users NOT following each other (Message Request)
-      if (!follow && !chatTopic.isAccepted) {
-        console.log("Users do not follow each other in message.");
+      if (!chatTopic) return;
 
-        let chatRequestTopic;
-        const foundChatTopic = await ChatRequestTopic.findOne({
-          $or: [
-            { $and: [{ senderUserId: parseData?.senderUserId }, { receiverUserId: parseData?.receiverUserId }] },
-            { $and: [{ senderUserId: parseData?.receiverUserId }, { receiverUserId: parseData?.senderUserId }] },
-          ],
-        });
+      // Check if previously deleted by sender of this message
+      const isTopicOwner = chatTopic.senderUserId._id.toString() === parseData.senderUserId.toString();
+      const isTopicReceiver = chatTopic.receiverUserId._id.toString() === parseData.senderUserId.toString();
+      const isDeletedBySenderOfMessage = (
+        (isTopicOwner && chatTopic.isDeletedBySender) ||
+        (isTopicReceiver && chatTopic.isDeletedByReceiver)
+      );
 
-        chatRequestTopic = foundChatTopic;
+      // Reset deletion flags for both users upon new activity
+      chatTopic.isDeletedBySender = false;
+      chatTopic.isDeletedByReceiver = false;
 
-        if (!chatRequestTopic) {
-          chatRequestTopic = new ChatRequestTopic();
-          chatRequestTopic.senderUserId = parseData?.senderUserId;
-          chatRequestTopic.receiverUserId = parseData?.receiverUserId;
-        }
+      // --- MONETIZATION & LOCK CHECK ---
+      const isSender = chatTopic.senderUserId._id.toString() === parseData.senderUserId.toString();
+      const senderMessageCount = isSender ? chatTopic.senderMessageCount : chatTopic.receiverMessageCount;
+      const isUnlocked = isSender ? chatTopic.isUnlockedBySender : chatTopic.isUnlockedByReceiver;
+      const receiverUserForLimit = isSender ? chatTopic.receiverUserId : chatTopic.senderUserId;
 
-        if (parseData?.messageType == 1) {
-          const messageRequest = new ChatRequest();
-
-          messageRequest.senderUserId = parseData?.senderUserId;
-          messageRequest.messageType = 1;
-          messageRequest.message = parseData?.message;
-          messageRequest.image = "";
-          messageRequest.chatRequestTopicId = chatRequestTopic._id;
-          messageRequest.date = new Date().toLocaleString();
-
-          chatRequestTopic.chatRequestId = messageRequest._id;
-
-          const chat = new Chat();
-          chat.senderUserId = messageRequest.senderUserId;
-          chat.messageType = messageRequest.messageType;
-          chat.message = messageRequest.message;
-          chat.image = messageRequest.image;
-          chat.chatTopicId = chatTopic?._id;
-          chat.date = new Date().toLocaleString();
-
-          chatTopic.chatId = chat?._id;
-
-          await Promise.all([chatRequestTopic.save(), messageRequest.save(), chatTopic.save(), chat.save()]);
-
-          io.in("globalRoom:" + chatTopic?.senderUserId?._id.toString()).emit("messageRequest", { data: data, messageId: messageRequest._id });
-          io.in("globalRoom:" + chatTopic?.receiverUserId?._id.toString()).emit("messageRequest", { data: data, messageId: messageRequest._id });
-
-          let receiverUser, senderUser;
-          if (chatTopic.senderUserId._id.toString() === parseData.senderUserId.toString()) {
-            senderUser = chatTopic.senderUserId;
-            receiverUser = chatTopic.receiverUserId;
-          } else {
-            senderUser = chatTopic.receiverUserId;
-            receiverUser = chatTopic.senderUserId;
-          }
-
-          // Send Notification for Request
-          if (receiverUser && !receiverUser.isBlock && receiverUser.fcmToken && receiverUser.fcmToken !== "") {
-            await sendNotification({
-              userId: receiverUser._id,
-              title: `New Message Request from ${senderUser.name}`,
-              body: `${senderUser.name} sent a message request.`,
-              type: "CHAT",
-              contentId: senderUser._id,
-              senderId: senderUser._id,
-              senderName: senderUser.name,
-              senderImage: senderUser.image,
-              fcmToken: receiverUser.fcmToken,
-            });
-          }
-        } else {
-          console.log("other messageType in messageRequest");
-          io.in("globalRoom:" + chatTopic?.senderUserId?._id.toString()).emit("messageRequest", { data: data });
-          io.in("globalRoom:" + chatTopic?.receiverUserId?._id.toString()).emit("messageRequest", { data: data });
-        }
-
-        // 2. Logic for Users Following each other (Direct Message)
-      } else {
-        console.log("Users follow each other in message.");
-
-        if (chatTopic && parseData?.messageType == 1) {
-          const chat = new Chat();
-
-          chat.senderUserId = parseData?.senderUserId;
-          chat.messageType = 1;
-          chat.message = parseData?.message;
-          chat.image = "";
-          chat.chatTopicId = chatTopic._id;
-          chat.date = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
-
-          chatTopic.chatId = chat._id;
-          chatTopic.isAccepted = true;
-
-          await Promise.all([chat.save(), chatTopic.save()]);
-
-          io.in("globalRoom:" + chatTopic?.senderUserId?._id.toString()).emit("message", { data: data, messageId: chat._id });
-          io.in("globalRoom:" + chatTopic?.receiverUserId?._id.toString()).emit("message", { data: data, messageId: chat._id });
-
-          let receiverUser, senderUser;
-          if (chatTopic.senderUserId._id.toString() === parseData.senderUserId.toString()) {
-            senderUser = chatTopic.senderUserId;
-            receiverUser = chatTopic.receiverUserId;
-          } else {
-            senderUser = chatTopic.receiverUserId;
-            receiverUser = chatTopic.senderUserId;
-          }
-
-          // Send Notification for Chat
-          if (receiverUser && !receiverUser.isBlock && receiverUser.fcmToken && receiverUser.fcmToken !== "") {
-            await sendNotification({
-              userId: receiverUser._id,
-              title: `🗨️ New Message from ${senderUser.name}`,
-              body: `${senderUser.name}: ${parseData.message}`,
-              type: "CHAT",
-              contentId: senderUser._id,
-              senderId: senderUser._id,
-              senderName: senderUser.name,
-              senderImage: senderUser.image,
-              fcmToken: receiverUser.fcmToken,
-            });
-          }
-        } else {
-          console.log("other messageType");
-          io.in("globalRoom:" + chatTopic?.senderUserId?._id.toString()).emit("message", { data: data });
-          io.in("globalRoom:" + chatTopic?.receiverUserId?._id.toString()).emit("message", { data: data });
+      if (receiverUserForLimit.chatMessageLimit > 0 && !isUnlocked) {
+        if (senderMessageCount >= receiverUserForLimit.chatMessageLimit) {
+          console.log(`[Socket] Chat Locked for user ${parseData.senderUserId}`);
+          return io.in("globalRoom:" + parseData.senderUserId).emit("chatLocked", {
+            chatTopicId: chatTopic._id,
+            unlockPrice: receiverUserForLimit.chatUnlockPrice,
+            message: "Chat locked! You have reached the message limit.",
+          });
         }
       }
+
+      let chat;
+      // ONLY save if it's text. Media is handled via REST to prevent duplication.
+      if (!isMedia) {
+        chat = new Chat();
+        chat.senderUserId = parseData?.senderUserId;
+        chat.messageType = 1;
+        chat.message = parseData?.message || "";
+        chat.chatTopicId = chatTopic._id;
+        chat.parentMessageId = parseData?.parentMessageId || null;
+        chat.statusId = parseData?.statusId || null;
+        chat.status = 1; // Sent
+        chat.isRead = false;
+        chat.date = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
+
+        if (isSender) {
+          chatTopic.senderMessageCount += 1;
+        } else {
+          chatTopic.receiverMessageCount += 1;
+        }
+        chatTopic.chatId = chat._id;
+
+        if (false) { // Temporary disable message request flow
+          let chatRequestTopic = await ChatRequestTopic.findOne({
+            $or: [
+              { $and: [{ senderUserId: parseData?.senderUserId }, { receiverUserId: parseData?.receiverUserId }] },
+              { $and: [{ senderUserId: parseData?.receiverUserId }, { senderUserId: parseData?.senderUserId }] },
+            ],
+          });
+
+          if (!chatRequestTopic) {
+            chatRequestTopic = new ChatRequestTopic({
+              senderUserId: parseData?.senderUserId,
+              receiverUserId: parseData?.receiverUserId,
+            });
+          }
+
+          const messageRequest = new ChatRequest({
+            senderUserId: parseData?.senderUserId,
+            messageType: chat.messageType,
+            message: chat.message,
+            chatRequestTopicId: chatRequestTopic._id,
+            date: chat.date,
+          });
+
+          chatRequestTopic.chatRequestId = messageRequest._id;
+          await Promise.all([chatRequestTopic.save(), messageRequest.save(), chatTopic.save(), chat.save()]);
+        } else {
+          chatTopic.isAccepted = true;
+          await Promise.all([chat.save(), chatTopic.save()]);
+        }
+      } else {
+        console.log(`[Socket] Media message detected (Type ${messageType}). Skipping save to prevent duplication.`);
+        return;
+      }
+
+      const senderUser = chatTopic.senderUserId._id.toString() === parseData.senderUserId.toString() ? chatTopic.senderUserId : chatTopic.receiverUserId;
+      const receiverUser = chatTopic.senderUserId._id.toString() === parseData.senderUserId.toString() ? chatTopic.receiverUserId : chatTopic.senderUserId;
+
+      // Populate status details if statusId exists
+      let statusIdData = null;
+      if (chat.statusId) {
+        const statusDoc = await mongoose.model("Status").findById(chat.statusId).lean();
+        if (statusDoc) {
+          statusIdData = {
+            _id: statusDoc._id,
+            content: statusDoc.content,
+            thumbnail: statusDoc.thumbnail,
+            type: statusDoc.type,
+            text: statusDoc.text
+          };
+        }
+      }
+
+      // Unified Socket Emission (Standardized Payload)
+      const socketData = {
+        data: {
+          _id: chat._id,
+          id: chat._id,
+          chatTopicId: chatTopic._id,
+          senderUserId: parseData.senderUserId,
+          receiverUserId: parseData.receiverUserId,
+          senderName: senderUser?.name,
+          senderUserName: senderUser?.userName,
+          senderImage: senderUser?.image,
+          receiverName: receiverUser?.name,
+          receiverUserName: receiverUser?.userName,
+          receiverImage: receiverUser?.image,
+          message: chat.message,
+          messageType: chat.messageType,
+          image: chat.image || null,
+          audio: chat.audio || null,
+          parentMessageId: chat.parentMessageId || null,
+          statusId: statusIdData,
+          createdAt: chat.createdAt,
+          date: chat.date,
+          isRead: false,
+          status: 1
+        }
+      };
+
+      const actualReceiverId = chatTopic.senderUserId._id.toString() === parseData.senderUserId.toString()
+        ? chatTopic.receiverUserId._id.toString()
+        : chatTopic.senderUserId._id.toString();
+
+      const receiverRoom = "globalRoom:" + actualReceiverId;
+      const topicRoom = "chatRoom:" + chatTopic._id.toString();
+
+      // Emit text message to the topic room (for active chat UI)
+      // socket.to(topicRoom).emit sends to everyone in the room EXCEPT the sender
+      socket.to(topicRoom).emit("message", socketData);
+
+      // Fallback for sender if they haven't joined the room yet (usually they have)
+      // socket.emit("message", socketData); 
+
+      // If it's a request, we still use the global room to notify the receiver
+      if (!follow && !chatTopic.isAccepted) {
+        io.in(receiverRoom).emit("messageRequest", socketData);
+      }
+
+      // Force a refresh & snippet update for the receiver's chat list (Global Background Update)
+      io.in(receiverRoom).emit("message", socketData);
+      io.in(receiverRoom).emit("refreshChatList");
+
+      // Force a refresh for the sender's chat list if they resumed a deleted chat
+      if (isDeletedBySenderOfMessage) {
+        const senderRoom = "globalRoom:" + parseData.senderUserId.toString();
+        io.in(senderRoom).emit("refreshChatList");
+      }
+
+      // Unified Notification System
+
+      if (receiverUser && !receiverUser.isBlock && receiverUser.fcmToken) {
+        await sendNotification({
+          userId: receiverUser._id,
+          title: "New Message",
+          body: chat.message || "Sent a message",
+          type: "CHAT",
+          contentId: senderUser._id,
+          senderId: senderUser._id,
+          senderName: senderUser.name,
+          senderImage: senderUser.image,
+          fcmToken: receiverUser.fcmToken,
+        });
+      }
+
+      // ✅ Real-time Badge Count Update for receiver
+      emitBadgeCounts(receiverUser._id);
+
     } catch (err) {
       console.error("Socket Message Error:", err);
     }
   });
 
-
+  // Message Delivered (WhatsApp Double Tick)
+  socket.on("messageDelivered", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const updated = await Chat.findByIdAndUpdate(parsedData.messageId, { $set: { status: 2 } }, { new: true });
+      if (updated) {
+        io.in("globalRoom:" + updated.senderUserId.toString()).emit("messageStatusUpdate", {
+          messageId: updated._id,
+          status: 2,
+        });
+      }
+    } catch (err) { console.error("messageDelivered Error:", err); }
+  });
 
   socket.on("messageRead", async (data) => {
     try {
-      console.log("Data in messageRead event:", data);
-
       const parsedData = typeof data === "string" ? JSON.parse(data) : data;
-      console.log("Data in messageRead event:", parsedData.messageId);
-
-      const updated = await Chat.findOneAndUpdate({ _id: new mongoose.Types.ObjectId(parsedData.messageId) }, { $set: { isRead: true } }, { new: true });
-
-      if (!updated) {
-        console.log(`No message found with ID ${parsedData.messageId}`);
-      } else {
-        console.log(`Updated isRead to true for message with ID: ${updated._id}`);
+      const updated = await Chat.findByIdAndUpdate(parsedData.messageId, { $set: { status: 3, isRead: true } }, { new: true });
+      if (updated) {
+        io.in("globalRoom:" + updated.senderUserId.toString()).emit("messageStatusUpdate", {
+          isBulk: false,
+          messageId: updated._id,
+          chatTopicId: updated.chatTopicId,
+          status: 3,
+        });
+        // ✅ Real-time Badge Count Update for the user who read it
+        const readerId = socket.handshake.query.globalRoom.split(":")[1];
+        emitBadgeCounts(readerId);
       }
-    } catch (error) {
-      console.error("Error updating messages:", error);
+    } catch (error) { console.error("messageRead Error:", error); }
+  });
+
+  socket.on("reactMessage", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const { chatTopicId, messageId, senderUserId, emoji } = parsedData;
+
+      const chat = await Chat.findById(messageId);
+      if (!chat) return;
+
+      if (!chat.reactions) {
+        chat.reactions = new Map();
+      }
+
+      if (emoji) {
+        chat.reactions.set(senderUserId.toString(), emoji);
+      } else {
+        chat.reactions.delete(senderUserId.toString());
+      }
+
+      await chat.save();
+
+      const topicRoom = "chatRoom:" + chatTopicId.toString();
+      io.in(topicRoom).emit("reactMessage", {
+        chatTopicId,
+        messageId,
+        reactions: Object.fromEntries(chat.reactions || new Map()),
+      });
+    } catch (err) {
+      console.error("reactMessage Error:", err);
     }
+  });
+
+  // Bulk read all messages in a topic
+  socket.on("readAll", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const { chatTopicId, userId } = parsedData; // userId is the one who read the messages
+
+      const topic = await ChatTopic.findById(chatTopicId);
+      if (!topic) return;
+
+      const otherUserId = topic.senderUserId.toString() === userId.toString()
+        ? topic.receiverUserId
+        : topic.senderUserId;
+
+      await Chat.updateMany(
+        { chatTopicId, senderUserId: otherUserId, status: { $ne: 3 } },
+        { $set: { status: 3, isRead: true } }
+      );
+
+      io.in("globalRoom:" + otherUserId.toString()).emit("messageStatusUpdate", {
+        chatTopicId,
+        status: 3,
+        isBulk: true
+      });
+
+      // ✅ Real-time Badge Count Update for the user who read them
+      emitBadgeCounts(userId);
+    } catch (err) { console.error("readAll Error:", err); }
+  });
+
+  // Delete for Everyone
+  socket.on("messageDelete", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const chat = await Chat.findById(parsedData.messageId).populate("chatTopicId");
+      if (chat && chat.senderUserId.toString() === parsedData.userId) {
+        chat.isDeletedEveryone = true;
+        await chat.save();
+
+        const receiverId = chat.chatTopicId.senderUserId.toString() === chat.senderUserId.toString()
+          ? chat.chatTopicId.receiverUserId.toString()
+          : chat.chatTopicId.senderUserId.toString();
+
+        io.in("globalRoom:" + receiverId).emit("messageDelete", { messageId: chat._id });
+        io.in("globalRoom:" + chat.senderUserId.toString()).emit("messageDelete", { messageId: chat._id });
+      }
+    } catch (err) { console.error("messageDelete Error:", err); }
+  });
+
+  // Status/Story Events
+  socket.on("statusUpdate", async (data) => {
+    // Broadcast new status to all followers (simplified: broadcast to globalRoom of followers)
+    // The frontend will fetch the latest stories.
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const followers = await FollowerFollowing.find({ toUserId: parsedData.userId }).distinct("fromUserId");
+      followers.forEach(followerId => {
+        io.in("globalRoom:" + followerId.toString()).emit("statusUpdate", { userId: parsedData.userId });
+      });
+    } catch (err) { console.error("statusUpdate Error:", err); }
   });
 
   socket.on("messageRequestRead", async (data) => {
@@ -1122,6 +1518,44 @@ io.on("connection", async (socket) => {
   });
 
 
+  // --- NEW REAL-TIME CHAT EVENTS ---
+
+  // Typing Status
+  socket.on("typing", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      // { chatTopicId, senderId, receiverId }
+
+      const topicRoom = "chatRoom:" + parsedData.chatTopicId;
+      socket.to(topicRoom).emit("typing", {
+        chatTopicId: parsedData.chatTopicId,
+        senderId: parsedData.senderId
+      });
+    } catch (err) { console.error("typing error:", err); }
+  });
+
+  socket.on("stopTyping", (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const topicRoom = "chatRoom:" + parsedData.chatTopicId;
+      socket.to(topicRoom).emit("stopTyping", {
+        chatTopicId: parsedData.chatTopicId,
+        senderId: parsedData.senderId
+      });
+    } catch (err) { console.error("stopTyping error:", err); }
+  });
+
+  // Manual Badge Refresh Request
+  socket.on("getBadgeCount", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      if (parsedData.userId) {
+        await emitBadgeCounts(parsedData.userId);
+      }
+    } catch (err) { console.error("getBadgeCount error:", err); }
+  });
+
+  // ---------------------------------
 
 
   //live-streaming
@@ -1356,6 +1790,7 @@ io.on("connection", async (socket) => {
       }
 
       io.in(dataOfaddView.liveHistoryId).emit("addView", view.length);
+      await emitLiveStats(dataOfaddView.liveHistoryId);
 
       // NOTE: user-connected for WebRTC is handled in "join-live" event only
       // Do NOT emit user-connected here to avoid duplicate peer connections
@@ -1407,6 +1842,7 @@ io.on("connection", async (socket) => {
       }
 
       io.in(dataOflessView?.liveHistoryId).emit("lessView", liveView.length);
+      await emitLiveStats(dataOflessView.liveHistoryId);
     } catch (error) {
       console.error("Error in lessView:", error);
     }
@@ -1424,6 +1860,12 @@ io.on("connection", async (socket) => {
       const liveUser = await LiveUser.findOne({ liveHistoryId: dataOfComment.liveHistoryId });
       const userIdForChat = globalRoom && globalRoom.split(":")[1];
 
+      if (liveUser && liveUser.mutedUsers && liveUser.mutedUsers.map(m => m.toString()).includes(userIdForChat.toString())) {
+        console.log(`[MuteLock] Denied liveChat from muted user ${userIdForChat}`);
+        return socket.emit("liveError", { message: "You are muted in this live stream." });
+      }
+
+
       if (liveUser && liveUser.viewerEntryCost > 0) {
         const isPaid = liveUser.paidViewers ? liveUser.paidViewers.map(id => id.toString()).includes(userIdForChat.toString()) : false;
         const isModerator = liveUser.moderators ? liveUser.moderators.map(m => m.toString()).includes(userIdForChat.toString()) : false;
@@ -1438,12 +1880,17 @@ io.on("connection", async (socket) => {
       const socketInRoom = await io.in(dataOfComment.liveHistoryId).fetchSockets();
       console.log("liveHistoryId socket in comment:  ", socketInRoom.length);
 
-      io.in(dataOfComment?.liveHistoryId).emit("liveChat", data);
+      const chatDataToEmit = {
+        ...(typeof data === "string" ? JSON.parse(data) : data),
+        userId: userIdForChat // Ensure userId is present for profile dialog
+      };
+      io.in(dataOfComment?.liveHistoryId).emit("liveChat", typeof data === "string" ? JSON.stringify(chatDataToEmit) : chatDataToEmit);
 
       const liveHistory = await LiveHistory.findById(dataOfComment.liveHistoryId);
       if (liveHistory) {
         liveHistory.totalLiveChat += 1;
         await liveHistory.save();
+        await emitLiveStats(dataOfComment.liveHistoryId);
       }
     } catch (error) {
       console.error("Error in liveChat:", error);
@@ -1535,6 +1982,7 @@ io.on("connection", async (socket) => {
         }),
         LiveHistory.findOneAndUpdate({ _id: giftData.liveHistoryId }, { $inc: { totalGift: 1 } }, { new: true }),
       ]);
+      await emitLiveStats(giftData.liveHistoryId);
     } catch (error) {
       console.error("Error in gift event:", error);
     }
@@ -1552,12 +2000,15 @@ io.on("connection", async (socket) => {
       // Increment total hearts in DB
       await LiveHistory.findByIdAndUpdate(parsedData.liveHistoryId, { $inc: { totalHearts: 1 } });
 
+      // Broadcast updated stats
+      await emitLiveStats(parsedData.liveHistoryId);
+
       // Live Goal Progress (Example: Modern Feature)
       const liveHistory = await LiveHistory.findById(parsedData.liveHistoryId);
-      if (liveHistory && liveHistory.goalType === 'hearts') {
+      if (liveHistory && liveHistory.goalType === "hearts") {
         io.in(parsedData.liveHistoryId).emit("liveGoalProgress", {
           current: liveHistory.totalHearts,
-          target: liveHistory.goalTarget
+          target: liveHistory.goalTarget,
         });
       }
     } catch (error) {
@@ -1570,6 +2021,16 @@ io.on("connection", async (socket) => {
     try {
       const parsedData = typeof data === "string" ? JSON.parse(data) : data;
       // parsedData: { messageId, text, userName, userImage, liveHistoryId }
+
+      const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
+      if (!liveUser) return socket.emit("liveError", { message: "Live stream not found." });
+
+      const isHost = liveUser.userId.toString() === id;
+      const isModerator = liveUser.moderators ? liveUser.moderators.map(m => m.toString()).includes(id) : false;
+
+      if (!isHost && !isModerator) {
+        return socket.emit("liveError", { message: "Only creators or moderators can pin messages." });
+      }
 
       // Persist to LiveHistory
       await LiveHistory.findByIdAndUpdate(parsedData.liveHistoryId, {
@@ -1592,6 +2053,16 @@ io.on("connection", async (socket) => {
   socket.on("unpinMessage", async (data) => {
     try {
       const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+
+      const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
+      if (!liveUser) return socket.emit("liveError", { message: "Live stream not found." });
+
+      const isHost = liveUser.userId.toString() === id;
+      const isModerator = liveUser.moderators ? liveUser.moderators.map(m => m.toString()).includes(id) : false;
+
+      if (!isHost && !isModerator) {
+        return socket.emit("liveError", { message: "Only creators or moderators can unpin messages." });
+      }
 
       // Clear from LiveHistory
       await LiveHistory.findByIdAndUpdate(parsedData.liveHistoryId, {
@@ -1646,13 +2117,24 @@ io.on("connection", async (socket) => {
       const parsedData = typeof data === "string" ? JSON.parse(data) : data;
       // parsedData should contain liveHistoryId and userIdToKick
 
-      // If user is a speaker, remove from speakers array
-      const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
-      if (liveUser) {
-        liveUser.speakers = liveUser.speakers.filter(s => s.userId.toString() !== parsedData.userIdToKick.toString());
-        await liveUser.save();
-        io.in(parsedData.liveHistoryId).emit("speakerListUpdate", liveUser.speakers.filter(s => s.isPaid).map(s => mapSpeakerForFrontend(s)));
+      if (!parsedData.liveHistoryId || !mongoose.Types.ObjectId.isValid(parsedData.liveHistoryId)) {
+        return socket.emit("liveError", { message: "Invalid live stream history ID." });
       }
+
+      const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
+      if (!liveUser) return socket.emit("liveError", { message: "Live stream not found." });
+
+      const isHost = liveUser.userId.toString() === id;
+      const isModerator = liveUser.moderators ? liveUser.moderators.map(m => m.toString()).includes(id) : false;
+
+      if (!isHost && !isModerator) {
+        return socket.emit("liveError", { message: "Only creators or moderators can kick users." });
+      }
+
+      // If user is a speaker, remove from speakers array
+      liveUser.speakers = liveUser.speakers.filter(s => s.userId.toString() !== parsedData.userIdToKick.toString());
+      await liveUser.save();
+      io.in(parsedData.liveHistoryId).emit("speakerListUpdate", liveUser.speakers.filter(s => s.isPaid).map(s => mapSpeakerForFrontend(s)));
 
       // Get the socket IDs of the user to kick (might have multiple devices)
       const targetRoom = "globalRoom:" + parsedData.userIdToKick;
@@ -1670,6 +2152,74 @@ io.on("connection", async (socket) => {
       console.error("Error in kickUser:", error);
     }
   });
+
+  // Moderation: Mute Chat User
+  socket.on("muteUser", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      // { liveHistoryId, userIdToMute }
+
+      if (!parsedData.liveHistoryId || !mongoose.Types.ObjectId.isValid(parsedData.liveHistoryId)) {
+        return socket.emit("liveError", { message: "Invalid live stream history ID." });
+      }
+
+      const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
+      if (!liveUser) return socket.emit("liveError", { message: "Live stream not found." });
+
+      const isHost = liveUser.userId.toString() === id;
+      const isModerator = liveUser.moderators ? liveUser.moderators.map(m => m.toString()).includes(id) : false;
+
+      if (!isHost && !isModerator) {
+        return socket.emit("liveError", { message: "Only creators or moderators can mute users." });
+      }
+
+      if (!parsedData.userIdToMute || !mongoose.Types.ObjectId.isValid(parsedData.userIdToMute)) {
+        return socket.emit("liveError", { message: "Invalid user to mute." });
+      }
+
+      await LiveUser.findByIdAndUpdate(liveUser._id, {
+        $addToSet: { mutedUsers: parsedData.userIdToMute }
+      });
+
+      io.in(parsedData.liveHistoryId).emit("userMuted", { userId: parsedData.userIdToMute });
+    } catch (error) {
+      console.error("Error in muteUser:", error);
+    }
+  });
+
+  socket.on("unmuteUser", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      // { liveHistoryId, userIdToUnmute }
+
+      if (!parsedData.liveHistoryId || !mongoose.Types.ObjectId.isValid(parsedData.liveHistoryId)) {
+        return socket.emit("liveError", { message: "Invalid live stream history ID." });
+      }
+
+      const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
+      if (!liveUser) return socket.emit("liveError", { message: "Live stream not found." });
+
+      const isHost = liveUser.userId.toString() === id;
+      const isModerator = liveUser.moderators ? liveUser.moderators.map(m => m.toString()).includes(id) : false;
+
+      if (!isHost && !isModerator) {
+        return socket.emit("liveError", { message: "Only creators or moderators can unmute users." });
+      }
+
+      if (!parsedData.userIdToUnmute || !mongoose.Types.ObjectId.isValid(parsedData.userIdToUnmute)) {
+        return socket.emit("liveError", { message: "Invalid user to unmute." });
+      }
+
+      await LiveUser.findByIdAndUpdate(liveUser._id, {
+        $pull: { mutedUsers: parsedData.userIdToUnmute }
+      });
+
+      io.in(parsedData.liveHistoryId).emit("userUnmuted", { userId: parsedData.userIdToUnmute });
+    } catch (error) {
+      console.error("Error in unmuteUser:", error);
+    }
+  });
+
 
   const mapSpeakerForFrontend = (speaker) => {
     return {
@@ -1731,6 +2281,43 @@ io.on("connection", async (socket) => {
 
   // WebRTC Signaling for live streaming
 
+  // SRS WebRTC Ingestion for Host
+  socket.on("webrtc-publish", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const { liveHistoryId, sdp } = parsedData;
+
+      console.log(`[SRS] Received webrtc-publish from Host for room ${liveHistoryId}`);
+
+      const srsApi = process.env.SRS_HTTP_API || "http://localhost:1985";
+      const payload = {
+        api: `${srsApi}/rtc/v1/publish`,
+        sdp: sdp,
+        streamurl: `live/${liveHistoryId}`
+      };
+
+      const response = await fetch(`${srsApi}/rtc/v1/publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+
+      const result = await response.json();
+
+      if (result.code !== 0) {
+        console.error(`[SRS] Error publishing stream:`, result);
+        return socket.emit("webrtc-publish-answer", { success: false, message: "SRS Publish Failed" });
+      }
+
+      console.log(`[SRS] Stream published successfully for ${liveHistoryId}`);
+      socket.emit("webrtc-publish-answer", { success: true, sdp: result.sdp });
+
+    } catch (error) {
+      console.error("Error in webrtc-publish:", error);
+      socket.emit("webrtc-publish-answer", { success: false, message: "Internal Error" });
+    }
+  });
+
   socket.on("join-live", async (data) => {
     try {
       const parsedData = typeof data === "string" ? JSON.parse(data) : data;
@@ -1762,7 +2349,8 @@ io.on("connection", async (socket) => {
           liveGoal: {
             current: liveUser.goals?.current || 0,
             target: liveUser.goals?.target || 0
-          }
+          },
+          videoUrl: `${process.env.SRS_HLS_HOST || "http://localhost:8080"}/live/${liveHistoryId}.m3u8`
         };
 
         socket.emit("liveRoomConnect", roomState);
@@ -1870,9 +2458,12 @@ io.on("connection", async (socket) => {
           console.log(`[WebRTC] Viewer ${socket.id} joined room ${liveHistoryId} (Free Stream).`);
         }
 
-        // Notify the host that a new viewer has connected to start WebRTC signaling
-        console.log(`[WebRTC] Socket Listen => User Connected: notifying room ${liveHistoryId} about viewer ${socket.id}`);
-        socket.to(liveHistoryId).emit("user-connected", { socketId: socket.id });
+        // Increment Total Users join count for Live statistics
+        await LiveHistory.findByIdAndUpdate(liveHistoryId, { $inc: { totalUser: 1 } }).catch(err => console.error("Error updating totalUser:", err));
+
+        // Notify the host that a new viewer has connected to start WebRTC signaling [DISABLED for HLS]
+        console.log(`[WebRTC] Socket Listen => Viewer Joined: ${socket.id} in room ${liveHistoryId}`);
+        // socket.to(liveHistoryId).emit("user-connected", { socketId: socket.id, role: "viewer" });
       } else if (role === "host") {
         socket.join(liveHistoryId);
         console.log(`[WebRTC] Host ${socket.id} joined room ${liveHistoryId}`);
@@ -2172,6 +2763,11 @@ io.on("connection", async (socket) => {
       const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
       if (!liveUser) return;
 
+      // Access Control: Only Host can promote
+      if (liveUser.userId.toString() !== id) {
+        return socket.emit("liveError", { message: "Only the host can promote moderators." });
+      }
+
       if (!liveUser.moderators.includes(new mongoose.Types.ObjectId(parsedData.targetUserId))) {
         liveUser.moderators.push(parsedData.targetUserId);
         await liveUser.save();
@@ -2181,6 +2777,28 @@ io.on("connection", async (socket) => {
       console.error("Error in promoteModerator:", error);
     }
   });
+
+  socket.on("demoteModerator", async (data) => {
+    try {
+      const parsedData = typeof data === "string" ? JSON.parse(data) : data;
+      const liveUser = await LiveUser.findOne({ liveHistoryId: parsedData.liveHistoryId });
+      if (!liveUser) return;
+
+      // Access Control: Only Host can demote
+      if (liveUser.userId.toString() !== id) {
+        return socket.emit("liveError", { message: "Only the host can demote moderators." });
+      }
+
+      if (liveUser.moderators.includes(new mongoose.Types.ObjectId(parsedData.targetUserId))) {
+        liveUser.moderators = liveUser.moderators.filter(m => m.toString() !== parsedData.targetUserId.toString());
+        await liveUser.save();
+      }
+      io.in(parsedData.liveHistoryId).emit("moderatorListUpdate", liveUser.moderators);
+    } catch (error) {
+      console.error("Error in demoteModerator:", error);
+    }
+  });
+
 
   // 7. Update Live Settings (Goals/Rules)
   socket.on("updateLiveSettings", async (data) => {
@@ -2263,7 +2881,8 @@ io.on("connection", async (socket) => {
   });
 
   socket.on("disconnect", async (reason) => {
-    console.log(`socket disconnect ===============`, id, socket?.id, reason);
+    const disconnectId = socket.userId || id || (socket.handshake.query.globalRoom && socket.handshake.query.globalRoom.split(":")[1]);
+    console.log(`socket disconnect ===============`, disconnectId, socket?.id, reason);
 
     if (socket.liveHistoryId) {
       socket.to(socket.liveHistoryId).emit("user-disconnected", socket.id);
@@ -2271,24 +2890,25 @@ io.on("connection", async (socket) => {
 
       // If user was a speaker, remove them from the array
       const liveUser = await LiveUser.findOne({ liveHistoryId: socket.liveHistoryId });
-      if (liveUser) {
+      if (liveUser && disconnectId) {
         const originalLength = liveUser.speakers.length;
-        // Filter by userId which is from the socket connection closure (id)
-        liveUser.speakers = liveUser.speakers.filter(s => s.userId.toString() !== id.toString());
+        // Filter by userId which is from the socket connection closure (disconnectId)
+        liveUser.speakers = liveUser.speakers.filter(s => s.userId.toString() !== disconnectId.toString());
 
         if (liveUser.speakers.length < originalLength) {
           await liveUser.save();
           io.in(socket.liveHistoryId).emit("speakerListUpdate", liveUser.speakers.map(s => mapSpeakerForFrontend(s)));
-          console.log(`[LiveChat] Removed speaker ${id} on disconnect`);
+          console.log(`[LiveChat] Removed speaker ${disconnectId} on disconnect`);
         }
       }
     }
 
-    if (globalRoom) {
-      const sockets = await io.in(globalRoom).fetchSockets();
+    const currentGlobalRoom = globalRoom || (disconnectId ? ("globalRoom:" + disconnectId) : null);
+    if (currentGlobalRoom) {
+      const sockets = await io.in(currentGlobalRoom).fetchSockets();
 
-      if (sockets?.length == 0) {
-        const userId = new mongoose.Types.ObjectId(id);
+      if (sockets?.length == 0 && disconnectId) {
+        const userId = new mongoose.Types.ObjectId(disconnectId);
 
         const user = await User.findById(userId);
         if (user) {
@@ -2300,32 +2920,40 @@ io.on("connection", async (socket) => {
               console.log("Live stream is saved, skipping termination logic in disconnect.");
               await User.findOneAndUpdate({ _id: user._id }, { $set: { isOnline: false } }, { new: true });
             } else {
-              liveHistory.endTime = moment().format("HH:mm:ss");
+              if (liveHistory) {
+                liveHistory.endTime = moment().format("HH:mm:ss");
 
-              var date1 = moment(liveHistory.startTime, "HH:mm:ss");
-              var date2 = moment(liveHistory.endTime, "HH:mm:ss");
-              var timeDifference = date2.diff(date1);
-              var duration = moment.duration(timeDifference);
-              var durationTime = moment.utc(duration.asMilliseconds()).format("HH:mm:ss");
+                var date1 = moment(liveHistory.startTime, "HH:mm:ss");
+                var date2 = moment(liveHistory.endTime, "HH:mm:ss");
+                var timeDifference = date2.diff(date1);
+                var duration = moment.duration(timeDifference);
+                var durationTime = moment.utc(duration.asMilliseconds()).format("HH:mm:ss");
 
-              liveHistory.duration = durationTime;
+                liveHistory.duration = durationTime;
+                await liveHistory.save();
+              }
 
-              const [updateLiveHistory, userUpdate] = await Promise.all([
-                liveHistory.save(),
+              const [userUpdate] = await Promise.all([
                 User.findOneAndUpdate({ _id: user._id }, { $set: { isOnline: false, isLive: false, liveHistoryId: null } }, { new: true }),
                 LiveUser.deleteOne({ userId: user._id }),
-                LiveView.deleteMany({ liveHistoryId: liveHistory._id }),
+                LiveView.deleteMany({ liveHistoryId: user.liveHistoryId }),
               ]);
 
               console.log("isOnline in disconnect:", userUpdate?.isOnline, "isLive in disconnect:", userUpdate?.isLive);
               console.log("liveUser and related liveView deleted in disconnect");
             }
+          } else {
+            // Normal user not in live: just update isOnline to false
+            await User.findOneAndUpdate({ _id: user._id }, { $set: { isOnline: false } }, { new: true });
+            console.log(`[Socket] Normal user ${disconnectId} is now offline.`);
           }
 
-          const socketInRoom = await io.in(user?.liveHistoryId?.toString()).fetchSockets();
-          console.log("sockets.length: ", socketInRoom.length);
+          if (user.liveHistoryId) {
+            const socketInRoom = await io.in(user.liveHistoryId.toString()).fetchSockets();
+            console.log("sockets.length: ", socketInRoom.length);
 
-          socketInRoom?.length ? io.socketsLeave(user?.liveHistoryId?.toString()) : console.log("sockets not able to leave in disconnect");
+            socketInRoom?.length ? io.socketsLeave(user.liveHistoryId.toString()) : console.log("sockets not able to leave in disconnect");
+          }
         }
       }
     }
@@ -2382,8 +3010,10 @@ io.on("connection", async (socket) => {
             _id: 1,
             totalCoins: 1,
             name: "$user.name",
+            userName: "$user.userName",
             image: "$user.image"
           }
+
         }
       ]);
 
@@ -2392,5 +3022,28 @@ io.on("connection", async (socket) => {
       console.error("Error in getTopGifters:", error);
     }
   });
-
 });
+
+const emitLiveStats = async (liveHistoryId) => {
+  try {
+    const [liveHistory, liveViewCount] = await Promise.all([
+      LiveHistory.findById(liveHistoryId),
+      LiveView.countDocuments({ liveHistoryId })
+    ]);
+
+    if (liveHistory) {
+      const stats = {
+        liveHistoryId: liveHistoryId.toString(),
+        views: liveViewCount,
+        hearts: liveHistory.totalHearts || 0,
+        comments: liveHistory.totalLiveChat || 0,
+        gifts: liveHistory.totalGift || 0
+      };
+
+      console.log(`[StatsUpdate] Emitting stats for ${liveHistoryId}:`, stats);
+      io.in(liveHistoryId.toString()).emit("liveStats", stats);
+    }
+  } catch (error) {
+    console.error("Error in emitLiveStats:", error);
+  }
+};

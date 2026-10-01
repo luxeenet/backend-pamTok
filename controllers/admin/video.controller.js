@@ -15,6 +15,7 @@ const Notification = require("../../models/notification.model");
 const storageService = require("../../services/storage/StorageService");
 
 const { deleteFiles } = require("../../util/deletefile");
+const { sendNotification } = require("../../util/notificationHelper");
 const { generateUniqueVideoOrPostId } = require("../../util/generateUniqueVideoOrPostId");
 const mongoose = require("mongoose");
 
@@ -43,12 +44,12 @@ exports.uploadfakevideo = async (req, res, next) => {
       return res.status(200).json({ status: false, message: "you are blocked by the admin." });
     }
 
-    if (!settingJSON) {
+    if (!global.settingJSON) {
       if (req.files) deleteFiles(req.files);
       return res.status(200).json({ status: false, message: "setting does not found!" });
     }
 
-    if (settingJSON.durationOfShorts < parseInt(req.body.videoTime)) {
+    if (global.settingJSON.durationOfShorts < parseInt(req.body.videoTime)) {
       if (req.files) deleteFiles(req.files);
       return res.status(200).json({ status: false, message: "your duration of Video greater than decided by the admin." });
     }
@@ -474,7 +475,20 @@ exports.deleteVideo = async (req, res) => {
 
     res.status(200).json({ status: true, message: "Videos have been deleted by the admin." });
 
-    await videos.map(async (video) => {
+    await Promise.all(videos.map(async (video) => {
+      // Notify the uploader about the deletion
+      const user = await User.findById(video.userId);
+      if (user && user.fcmToken) {
+        await sendNotification({
+          userId: user._id,
+          title: "Video Deleted",
+          body: "Your video was deleted due to platform policy violations or potential copyright issues (e.g. logos from other platforms).",
+          type: "REJECTION",
+          senderName: "Admin",
+          fcmToken: user.fcmToken
+        });
+      }
+
       if (video.videoImage) {
         await storageService.deleteFile(video.videoImage);
       }
@@ -490,10 +504,10 @@ exports.deleteVideo = async (req, res) => {
         WatchHistory.deleteMany({ videoId: video._id }),
         HashTagUsageHistory.deleteMany({ videoId: video._id }),
         Report.deleteMany({ videoId: video._id }),
-        Notification.deleteMany({ otherUserId: video?.userId }),
+        Notification.deleteMany({ contentId: video._id.toString() }),
         Video.deleteOne({ _id: video._id }),
       ]);
-    });
+    }));
   } catch (error) {
     console.log(error);
     return res.status(500).json({ status: false, message: error.message || "Internal Server Error" });

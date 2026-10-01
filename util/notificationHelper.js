@@ -25,6 +25,7 @@ const sendNotification = async (options) => {
             body,
             type,
             contentId,
+            commentId,
             senderId,
             senderName,
             senderImage,
@@ -34,7 +35,7 @@ const sendNotification = async (options) => {
             link,
         } = options;
 
-        // 1. Save to Database (only if userId is provided, for bulk notifications we might not save individual records if not desired)
+        // 1. Save to Database
         if (userId) {
             const notification = new Notification({
                 userId,
@@ -42,6 +43,7 @@ const sendNotification = async (options) => {
                 body,
                 type,
                 contentId,
+                commentId,
                 senderId,
                 senderName,
                 senderImage,
@@ -77,6 +79,7 @@ const sendNotification = async (options) => {
                     data: {
                         type: type || "CHAT",
                         contentId: contentId ? contentId.toString() : "",
+                        commentId: commentId ? commentId.toString() : "",
                         senderId: senderId ? senderId.toString() : "",
                         senderName: senderName || "",
                         senderImage: finalSenderImage || "",

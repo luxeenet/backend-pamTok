@@ -122,52 +122,7 @@ exports.getMessageRequestThumb = async (req, res) => {
             isFake: 1,
             userId: 1,
             unreadCount: 1,
-            time: {
-              $let: {
-                vars: {
-                  timeDiff: { $subtract: [now.toDate(), "$lastChatMessageTime"] },
-                },
-                in: {
-                  $concat: [
-                    {
-                      $switch: {
-                        branches: [
-                          {
-                            case: { $gte: ["$$timeDiff", 31536000000] },
-                            then: { $concat: [{ $toString: { $floor: { $divide: ["$$timeDiff", 31536000000] } } }, " years ago"] },
-                          },
-                          {
-                            case: { $gte: ["$$timeDiff", 2592000000] },
-                            then: { $concat: [{ $toString: { $floor: { $divide: ["$$timeDiff", 2592000000] } } }, " months ago"] },
-                          },
-                          {
-                            case: { $gte: ["$$timeDiff", 604800000] },
-                            then: { $concat: [{ $toString: { $floor: { $divide: ["$$timeDiff", 604800000] } } }, " weeks ago"] },
-                          },
-                          {
-                            case: { $gte: ["$$timeDiff", 86400000] },
-                            then: { $concat: [{ $toString: { $floor: { $divide: ["$$timeDiff", 86400000] } } }, " days ago"] },
-                          },
-                          {
-                            case: { $gte: ["$$timeDiff", 3600000] },
-                            then: { $concat: [{ $toString: { $floor: { $divide: ["$$timeDiff", 3600000] } } }, " hours ago"] },
-                          },
-                          {
-                            case: { $gte: ["$$timeDiff", 60000] },
-                            then: { $concat: [{ $toString: { $floor: { $divide: ["$$timeDiff", 60000] } } }, " minutes ago"] },
-                          },
-                          {
-                            case: { $gte: ["$$timeDiff", 1000] },
-                            then: { $concat: [{ $toString: { $floor: { $divide: ["$$timeDiff", 1000] } } }, " seconds ago"] },
-                          },
-                          { case: true, then: "Just now" },
-                        ],
-                      },
-                    },
-                  ],
-                },
-              },
-            },
+            time: "$lastChatMessageTime",
           },
         },
         { $sort: { time: -1 } },
@@ -228,23 +183,30 @@ exports.handleMessageRequest = async (req, res) => {
 
       await Promise.all([
         foundChatTopic?.save(),
-        Chat.updateMany({ isRead: true }),
+        Chat.updateMany({ chatTopicId: foundChatTopic?._id }, { $set: { isRead: true } }),
         ChatRequest.deleteMany({ chatRequestTopicId: chatRequestTopicId }),
         ChatRequestTopic.findOneAndDelete({ _id: chatRequestTopicId }),
       ]);
 
-      // ✅ Emit real-time event to both users
+      // ✅ Real-time Socket Emission for Acceptance & Badge Count Update for both users
       if (global.io) {
-        io.in("globalRoom:" + chatRequestTopic.senderUserId.toString()).emit("chatRequestAccepted", {
+        const acceptData = {
           chatTopicId: foundChatTopic._id,
           senderUserId: chatRequestTopic.senderUserId,
           receiverUserId: chatRequestTopic.receiverUserId,
-        });
-        io.in("globalRoom:" + chatRequestTopic.receiverUserId.toString()).emit("chatRequestAccepted", {
-          chatTopicId: foundChatTopic._id,
-          senderUserId: chatRequestTopic.senderUserId,
-          receiverUserId: chatRequestTopic.receiverUserId,
-        });
+        };
+        // Notify both users that the chat is now active
+        global.io.in("globalRoom:" + chatRequestTopic.senderUserId.toString()).emit("chatAccepted", acceptData);
+        global.io.in("globalRoom:" + chatRequestTopic.receiverUserId.toString()).emit("chatAccepted", acceptData);
+
+        // Force a refresh of the chat list for both users to ensure it doesn't "disappear"
+        global.io.in("globalRoom:" + chatRequestTopic.senderUserId.toString()).emit("refreshChatList");
+        global.io.in("globalRoom:" + chatRequestTopic.receiverUserId.toString()).emit("refreshChatList");
+
+        if (global.emitBadgeCounts) {
+          global.emitBadgeCounts(chatRequestTopic.senderUserId.toString());
+          global.emitBadgeCounts(chatRequestTopic.receiverUserId.toString());
+        }
       }
 
       if (!receiverUser.isBlock && receiverUser.fcmToken !== null) {
@@ -365,12 +327,9 @@ exports.handleMessageRequest = async (req, res) => {
         ChatRequestTopic.findOneAndDelete({ _id: chatRequestTopicId }),
       ]);
 
-      // ✅ Emit real-time event to sender user
-      if (global.io) {
-        io.in("globalRoom:" + chatRequestTopic.senderUserId.toString()).emit("chatRequestDeclined", {
-          senderUserId: chatRequestTopic.senderUserId,
-          receiverUserId: chatRequestTopic.receiverUserId,
-        });
+      // ✅ Real-time Badge Count Update for the receiver who declined
+      if (global.emitBadgeCounts) {
+        global.emitBadgeCounts(chatRequestTopic.receiverUserId.toString());
       }
 
       if (!senderUser.isBlock && senderUser.fcmToken && senderUser.fcmToken !== null) {
@@ -428,6 +387,11 @@ exports.getOldMessageRequest = async (req, res) => {
         .limit(limit)
         .lean(),
     ]);
+
+    // ✅ Real-time Badge Count Update for the user who read the request
+    if (global.emitBadgeCounts && req.query.userId) {
+      global.emitBadgeCounts(req.query.userId);
+    }
 
     return res.status(200).json({ status: true, message: "Retrive old chat request's chat between the users.", chatTopic: topicId, chat: chat });
   } catch (error) {
