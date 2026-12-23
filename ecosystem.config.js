@@ -3,8 +3,8 @@ module.exports = {
     {
       name: 'backend',
       script: './index.js',
-      instances: 'max', // Scale API server across all available CPU cores
-      exec_mode: 'cluster',
+      instances: 1, // Single instance to avoid duplicate cron jobs & cluster overhead
+      exec_mode: 'fork',
       autorestart: true,
       watch: false,
       max_memory_restart: '1G',
