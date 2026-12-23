@@ -212,8 +212,49 @@ if command -v systemctl >/dev/null 2>&1; then
   fi
 fi
 
-# 8. Configure Nginx reverse proxy for DOMAIN (HTTP + WebSocket/Socket.IO + large uploads)
-if command -v nginx >/dev/null 2>&1; then
+# 8. Configure Reverse Proxy & SSL (Dokploy Traefik if present, otherwise host Nginx + Certbot)
+if [ -d "/etc/dokploy/traefik/dynamic" ]; then
+  log "Detected Dokploy Traefik. Configuring dynamic route + Let's Encrypt SSL for $DOMAIN..."
+  DOCKER_HOST_IP="$(ip -4 addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n 1 || true)"
+  DOCKER_HOST_IP="${DOCKER_HOST_IP:-172.17.0.1}"
+
+  $SUDO tee "/etc/dokploy/traefik/dynamic/pamtok-backend.yml" >/dev/null <<EOF
+http:
+  routers:
+    pamtok-backend-http:
+      rule: "Host(\`$DOMAIN\`)"
+      entryPoints:
+        - web
+      middlewares:
+        - pamtok-https-redirect
+      service: pamtok-backend
+    pamtok-backend:
+      rule: "Host(\`$DOMAIN\`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      service: pamtok-backend
+  middlewares:
+    pamtok-https-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  services:
+    pamtok-backend:
+      loadBalancer:
+        servers:
+          - url: "http://$DOCKER_HOST_IP:$PORT"
+EOF
+
+  if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
+    $SUDO ufw allow in on docker0 to any port "$PORT" >/dev/null 2>&1 || true
+    $SUDO ufw allow 1935/tcp >/dev/null 2>&1 || true
+    $SUDO ufw allow 8000/tcp >/dev/null 2>&1 || true
+  fi
+
+  log "Traefik route written to /etc/dokploy/traefik/dynamic/pamtok-backend.yml -> http://$DOCKER_HOST_IP:$PORT"
+elif command -v nginx >/dev/null 2>&1; then
   log "Configuring Nginx reverse proxy for $DOMAIN -> 127.0.0.1:$PORT..."
   NGINX_CONF="/etc/nginx/sites-available/$DOMAIN"
   $SUDO tee "$NGINX_CONF" >/dev/null <<EOF
