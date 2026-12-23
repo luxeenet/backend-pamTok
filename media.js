@@ -1,3 +1,8 @@
+// Load environment variables before DB connection
+require("dotenv").config({
+  path: require("path").join(__dirname, ".env"),
+});
+
 // Standard DB Connection for standalone NodeMediaServer process
 require("./util/connection");
 const nms = require("./nms");
