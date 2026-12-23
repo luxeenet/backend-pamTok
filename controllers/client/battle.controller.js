@@ -83,6 +83,12 @@ exports.acceptBattle = async (req, res, next) => {
             return res.status(200).json({ status: false, message: "You are not the designated challenger for this battle." });
         }
 
+        // A creator can never accept their own challenge
+        if (String(video.userId) === String(userId)) {
+            if (req.files) deleteFiles(req.files);
+            return res.status(200).json({ status: false, message: "You cannot accept your own challenge." });
+        }
+
         if (video.wagerCoins && video.wagerCoins > 0) {
             if (user.coin < video.wagerCoins) {
                 if (req.files) deleteFiles(req.files);
@@ -261,9 +267,10 @@ exports.getPendingChallenges = async (req, res, next) => {
             battleType: "1v1",
             battleStatus: "waiting",
             challengerId: new mongoose.Types.ObjectId(req.query.userId)
-        }).populate("userId", "name userName image isVerified").sort({ createdAt: -1 });
+        }).select("-hlsEncryptionKey -challengerHlsEncryptionKey -creatorAgoraToken -challengerAgoraToken")
+          .populate("userId", "name userName image isVerified").sort({ createdAt: -1 }).lean();
 
-        return res.status(200).json({ status: true, message: "Pending challenges fetched.", data: videos });
+        return res.status(200).json({ status: true, message: "Pending challenges fetched.", data: videos.map((v) => toClientBattle(v)) });
     } catch (error) {
         console.log(error);
         return res.status(500).json({ status: false, message: "Internal Server Error" });
@@ -455,40 +462,98 @@ exports.applyPowerUp = async (req, res, next) => {
     }
 };
 
+// Fields that must never be exposed through public discovery endpoints.
+const BATTLE_SECRET_FIELDS =
+    "-hlsEncryptionKey -challengerHlsEncryptionKey -creatorAgoraToken -challengerAgoraToken";
+
+const BATTLE_USER_FIELDS = "name userName image isVerified";
+
+/**
+ * Converts a populated battle video document into the flat shape the mobile
+ * client (Data model) already understands, with server-computed countdown and
+ * the caller's own vote.
+ */
+const toClientBattle = (video, voteMap) => {
+    const creator = video.userId && typeof video.userId === "object" ? video.userId : {};
+    const challenger = video.challengerId && typeof video.challengerId === "object" ? video.challengerId : {};
+    const id = String(video._id);
+    const endMs = video.battleEndTime ? new Date(video.battleEndTime).getTime() : 0;
+    const myVote = voteMap ? voteMap.get(id) : undefined;
+
+    return {
+        ...video,
+        id,
+        userId: creator._id ? String(creator._id) : (video.userId ? String(video.userId) : ""),
+        name: creator.name || "",
+        userName: creator.userName || "",
+        userImage: creator.image || "",
+        isVerified: !!creator.isVerified,
+        challengerId: challenger._id ? String(challenger._id) : (video.challengerId ? String(video.challengerId) : null),
+        challengerName: challenger.name || "",
+        challengerUserName: challenger.userName || "",
+        challengerUserImage: challenger.image || "",
+        challengerIsVerified: !!challenger.isVerified,
+        remainingSeconds: endMs ? Math.max(0, Math.floor((endMs - Date.now()) / 1000)) : 0,
+        isVoted: !!myVote,
+        votedFor: myVote || "",
+    };
+};
+
+const loadVoteMap = async (userId, videos) => {
+    if (!userId || !mongoose.Types.ObjectId.isValid(userId) || videos.length === 0) return new Map();
+    const votes = await BattleVote.find({
+        userId,
+        videoId: { $in: videos.map((v) => v._id) },
+    }).select("videoId votedFor").lean();
+    return new Map(votes.map((v) => [String(v.videoId), v.votedFor]));
+};
+
 exports.discoverBattles = async (req, res) => {
     try {
-        const limit = Math.min(parseInt(req.query.limit || "15", 10), 40);
+        const limit = Math.min(parseInt(req.query.limit || "15", 10) || 15, 40);
+        const viewerId = req.query.userId;
         const baseMatch = { isReelBattle: true, isBanned: false, showInFeed: { $ne: false } };
 
-        const [activeBattles, openChallenges, completedBattles, champions] = await Promise.all([
+        const [active, open, completed, champions] = await Promise.all([
             Video.find({ ...baseMatch, battleStatus: "active" })
-                .populate("userId", "name userName image isVerified")
-                .populate("challengerId", "name userName image isVerified")
-                .sort({ creatorVotes: -1, challengerVotes: -1, createdAt: -1 })
+                .select(BATTLE_SECRET_FIELDS)
+                .populate("userId", BATTLE_USER_FIELDS)
+                .populate("challengerId", BATTLE_USER_FIELDS)
+                .sort({ createdAt: -1 })
                 .limit(limit)
                 .lean(),
             Video.find({ ...baseMatch, battleStatus: "waiting", battleType: "open" })
-                .populate("userId", "name userName image isVerified")
+                .select(BATTLE_SECRET_FIELDS)
+                .populate("userId", BATTLE_USER_FIELDS)
                 .sort({ createdAt: -1 })
                 .limit(limit)
                 .lean(),
             Video.find({ ...baseMatch, battleStatus: "ended" })
-                .populate("userId", "name userName image isVerified")
-                .populate("challengerId", "name userName image isVerified")
+                .select(BATTLE_SECRET_FIELDS)
+                .populate("userId", BATTLE_USER_FIELDS)
+                .populate("challengerId", BATTLE_USER_FIELDS)
                 .sort({ battleEndTime: -1 })
                 .limit(limit)
                 .lean(),
-            User.find({ isBlock: false, isFake: { $ne: true } })
+            User.find({ isBlock: false, isFake: { $ne: true }, battleXp: { $gt: 0 } })
                 .select("name userName image isVerified battlesWon battlesLost battleXp battleLevel battleBadges")
                 .sort({ battleXp: -1, battlesWon: -1 })
                 .limit(15)
                 .lean(),
         ]);
 
+        const voteMap = await loadVoteMap(viewerId, [...active, ...open, ...completed]);
+        const shape = (list) => list.map((v) => toClientBattle(v, voteMap));
+
         return res.status(200).json({
             status: true,
             message: "Battle discovery loaded.",
-            data: { activeBattles, openChallenges, completedBattles, champions },
+            data: {
+                activeBattles: shape(active),
+                openChallenges: shape(open),
+                completedBattles: shape(completed),
+                champions,
+            },
         });
     } catch (error) {
         console.error("Error in discoverBattles:", error);
@@ -512,17 +577,23 @@ exports.getBattleHistory = async (req, res) => {
                 isReelBattle: true,
                 $or: [{ userId: objId }, { challengerId: objId }],
             })
-                .populate("userId", "name userName image isVerified")
-                .populate("challengerId", "name userName image isVerified")
+                .select(BATTLE_SECRET_FIELDS)
+                .populate("userId", BATTLE_USER_FIELDS)
+                .populate("challengerId", BATTLE_USER_FIELDS)
                 .sort({ createdAt: -1 })
                 .limit(50)
                 .lean(),
         ]);
 
+        const voteMap = await loadVoteMap(userId, battles);
+
         return res.status(200).json({
             status: true,
             message: "Battle history loaded.",
-            data: { progression: user, battles },
+            data: {
+                progression: user,
+                battles: battles.map((v) => toClientBattle(v, voteMap)),
+            },
         });
     } catch (error) {
         console.error("Error in getBattleHistory:", error);
