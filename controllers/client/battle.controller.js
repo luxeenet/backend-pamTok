@@ -7,6 +7,8 @@ const Notification = require("../../models/notification.model");
 const { generateHistoryUniqueId } = require("../../util/generateHistoryUniqueId");
 const { sendNotification } = require("../../util/notificationHelper");
 const storageService = require("../../services/storage/StorageService");
+const BunnyStreamService = require("../../services/bunnyStream.service");
+const dayjs = require("dayjs");
 const mongoose = require("mongoose");
 const ffmpeg = require("fluent-ffmpeg");
 const path = require("path");
@@ -151,6 +153,31 @@ exports.acceptBattle = async (req, res, next) => {
                         video.challengerVideoImage = uploadResult.url;
                     }
                 }
+                if (BunnyStreamService.isConfigured()) {
+                    const bunny = await BunnyStreamService.uploadVideo(
+                        originalVideoPath,
+                        video.challengerCaption || `PamTok_Battle_${video._id}`
+                    );
+                    video.challengerVideoUrl = bunny.hlsUrl;
+                    video.challengerVideoUrlMedium = bunny.hlsUrl;
+                    video.challengerVideoUrlLow = bunny.hlsUrl;
+                    if (!video.challengerVideoImage) {
+                        video.challengerVideoImage = bunny.thumbnailUrl;
+                    }
+                } else {
+                    const videoUpload = await storageService.uploadFile(
+                        {
+                            path: originalVideoPath,
+                            filename: path.basename(originalVideoPath),
+                            mimetype: req.files.videoUrl[0].mimetype || "video/mp4",
+                        },
+                        "videos/urls"
+                    );
+                    video.challengerVideoUrl = videoUpload.url;
+                    video.challengerVideoUrlMedium = videoUpload.url;
+                    video.challengerVideoUrlLow = videoUpload.url;
+                }
+
                 await video.save();
 
                 // Create Agora RTC Live Battle session for Real-Time Streaming
@@ -164,6 +191,31 @@ exports.acceptBattle = async (req, res, next) => {
                 video.challengerAgoraToken = agoraHelper.generateRtcToken(liveChannelName, RtcRole.PUBLISHER, 0);
                 video.battleStatus = "active";
                 video.battleEndTime = dayjs().add(video.battleDurationHours || 24, "hour").toDate();
+
+                if (BunnyStreamService.isConfigured()) {
+                    const bunny = await BunnyStreamService.uploadVideo(
+                        originalVideoPath,
+                        video.challengerCaption || `PamTok_Battle_${video._id}`
+                    );
+                    video.challengerVideoUrl = bunny.hlsUrl;
+                    video.challengerVideoUrlMedium = bunny.hlsUrl;
+                    video.challengerVideoUrlLow = bunny.hlsUrl;
+                    if (!video.challengerVideoImage) {
+                        video.challengerVideoImage = bunny.thumbnailUrl;
+                    }
+                } else {
+                    const videoUpload = await storageService.uploadFile(
+                        {
+                            path: originalVideoPath,
+                            filename: path.basename(originalVideoPath),
+                            mimetype: req.files.videoUrl[0].mimetype || "video/mp4",
+                        },
+                        "videos/urls"
+                    );
+                    video.challengerVideoUrl = videoUpload.url;
+                    video.challengerVideoUrlMedium = videoUpload.url;
+                    video.challengerVideoUrlLow = videoUpload.url;
+                }
 
                 await video.save();
 
