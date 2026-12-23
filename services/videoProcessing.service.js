@@ -4,6 +4,7 @@ const fs = require("fs");
 const dayjs = require("dayjs");
 const mongoose = require("mongoose");
 const storageService = require("./storage/StorageService");
+const BunnyStreamService = require("./bunnyStream.service");
 const ModerationService = require("./moderation.service");
 const { deleteFiles } = require("../util/deletefile");
 const { rejectContent } = require("../util/rejectionHelper");
@@ -335,35 +336,31 @@ exports.processVideoBackground = async (video, reqFiles, reqBody, apiBaseUrl) =>
 
       emitProgress(video.userId, video._id, "processing", 35, "Scanning safety constraints...");
 
-      // Determine HLS folder name and path
-      const hlsDirName = `hls_${video._id}`;
-      const hlsLocalDir = path.resolve(`storage/${hlsDirName}`);
-      localPathsToCleanup.push(hlsLocalDir);
-
-      // Construct API base URL dynamically
-      const finalApiUrl = apiBaseUrl || (process.env.LOCAL_PUBLIC_URL ? new URL(process.env.LOCAL_PUBLIC_URL).origin : "https://api.pamtok.com");
-
-      emitProgress(video.userId, video._id, "processing", 65, "Encoding high-efficiency HLS streams...");
-
-      // Transcode to adaptive bitrate HLS with AES-128 encryption
-      const keyHex = await transcodeToHLS(originalVideoPath, hlsLocalDir, video._id, finalApiUrl);
-      video.hlsEncryptionKey = keyHex;
-
-      if (process.env.STORAGE_DRIVER === "r2") {
-        emitProgress(video.userId, video._id, "processing", 80, "Uploading HLS streams to Cloudflare R2...");
-        await uploadHlsDirectory(hlsLocalDir, hlsDirName);
-        const masterUrl = storageService.getPublicUrl(`${hlsDirName}/master.m3u8`);
-        video.videoUrl720p = masterUrl;
-        video.videoUrl = masterUrl;
-        video.videoUrlMedium = masterUrl;
-        video.videoUrlLow = masterUrl;
+      if (BunnyStreamService.isConfigured()) {
+        emitProgress(video.userId, video._id, "processing", 65, "Uploading to Bunny Stream CDN...");
+        const bunny = await BunnyStreamService.uploadVideo(originalVideoPath, video.caption || `PamTok_${video._id}`);
+        video.videoUrl720p = bunny.hlsUrl;
+        video.videoUrl = bunny.hlsUrl;
+        video.videoUrlMedium = bunny.hlsUrl;
+        video.videoUrlLow = bunny.hlsUrl;
+        if (!video.videoImage) {
+          video.videoImage = bunny.thumbnailUrl;
+        }
       } else {
-        emitProgress(video.userId, video._id, "processing", 85, "Finalizing local HLS stream...");
-        const masterUrl = storageService.getPublicUrl(`${hlsDirName}/master.m3u8`);
-        video.videoUrl720p = masterUrl;
-        video.videoUrl = masterUrl;
-        video.videoUrlMedium = masterUrl;
-        video.videoUrlLow = masterUrl;
+        // Fast direct-to-R2/local pass-through when Bunny Stream keys are not yet configured
+        emitProgress(video.userId, video._id, "processing", 70, "Uploading video to CDN...");
+        const uploadResult = await storageService.uploadFile(
+          {
+            path: originalVideoPath,
+            filename: path.basename(originalVideoPath),
+            mimetype: reqFiles.videoUrl[0].mimetype || "video/mp4",
+          },
+          "videos/urls"
+        );
+        video.videoUrl720p = uploadResult.url;
+        video.videoUrl = uploadResult.url;
+        video.videoUrlMedium = uploadResult.url;
+        video.videoUrlLow = uploadResult.url;
       }
     }
 
