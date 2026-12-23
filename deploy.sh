@@ -12,14 +12,14 @@ set -euo pipefail
 #
 # Optional environment overrides:
 #   APP_DIR=/opt/pamtok-backend   BRANCH=main   SKIP_GIT_PULL=0
-#   DOMAIN=api.pamtok.com         CERTBOT_EMAIL=admin@pamtok.com
+#   DOMAIN=realapi.pamtok.com     CERTBOT_EMAIL=admin@pamtok.com
 # ==============================================================================
 
 REPO_URL="${REPO_URL:-https://github.com/luxeenet/backend-pamTok.git}"
 BRANCH="${BRANCH:-main}"
 DEFAULT_APP_DIR="/opt/pamtok-backend"
 SKIP_GIT_PULL="${SKIP_GIT_PULL:-0}"
-DOMAIN="${DOMAIN:-api.pamtok.com}"
+DOMAIN="${DOMAIN:-realapi.pamtok.com}"
 CERTBOT_EMAIL="${CERTBOT_EMAIL:-}"
 PORT="${PORT:-5000}"
 
