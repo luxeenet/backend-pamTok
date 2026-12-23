@@ -243,7 +243,19 @@ EOF
   $SUDO ln -sf "$NGINX_CONF" "/etc/nginx/sites-enabled/$DOMAIN"
   $SUDO rm -f /etc/nginx/sites-enabled/default
   $SUDO nginx -t
-  $SUDO systemctl reload nginx
+  if command -v systemctl >/dev/null 2>&1; then
+    if $SUDO systemctl is-active --quiet nginx; then
+      $SUDO systemctl reload nginx
+    else
+      $SUDO systemctl start nginx || {
+        warn "Nginx failed to start (port 80 may be in use by another service such as apache2):"
+        $SUDO ss -tulpn 2>/dev/null | grep -E ':(80|443)\s' || true
+        exit 1
+      }
+    fi
+  else
+    $SUDO service nginx restart
+  fi
 
   # Open firewall ports if UFW is active
   if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
