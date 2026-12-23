@@ -65,6 +65,43 @@ if command -v apt-get >/dev/null 2>&1; then
       redis-cli ping 2>/dev/null | grep -q "PONG" && log "Redis is running (PONG)." || warn "Redis still not responding on 127.0.0.1:6379."
     fi
   fi
+
+  # MongoDB 8.0
+  if ! command -v mongod >/dev/null 2>&1; then
+    log "Installing MongoDB 8.0..."
+    . /etc/os-release
+    OS_ID="${ID:-ubuntu}"
+    CODENAME="${VERSION_CODENAME:-jammy}"
+    $SUDO mkdir -p /usr/share/keyrings
+    curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc | $SUDO gpg --yes --dearmor -o /usr/share/keyrings/mongodb-server-8.0.gpg
+    if [ "$OS_ID" = "debian" ]; then
+      echo "deb [ signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/debian ${CODENAME}/mongodb-org/8.0 main" | $SUDO tee /etc/apt/sources.list.d/mongodb-org-8.0.list >/dev/null
+    else
+      echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu ${CODENAME}/mongodb-org/8.0 multiverse" | $SUDO tee /etc/apt/sources.list.d/mongodb-org-8.0.list >/dev/null
+    fi
+    $SUDO apt-get update -y
+    $SUDO apt-get install -y mongodb-org || warn "MongoDB 8.0 package install failed for ${OS_ID}/${CODENAME}; install mongod manually if needed."
+  else
+    log "MongoDB $(mongod --version | head -n 1) already installed."
+  fi
+
+  if command -v mongod >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1; then
+      $SUDO systemctl enable --now mongod >/dev/null 2>&1 || true
+    else
+      $SUDO service mongod start >/dev/null 2>&1 || true
+    fi
+
+    if command -v mongosh >/dev/null 2>&1; then
+      if mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" 2>/dev/null | grep -q "1"; then
+        log "MongoDB is running (ping ok)."
+      else
+        warn "MongoDB did not respond to ping; attempting restart..."
+        $SUDO systemctl restart mongod >/dev/null 2>&1 || $SUDO service mongod restart >/dev/null 2>&1 || true
+        mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" 2>/dev/null | grep -q "1" && log "MongoDB is running (ping ok)." || warn "MongoDB still not responding on 127.0.0.1:27017."
+      fi
+    fi
+  fi
 else
   warn "apt-get not found. Ensure git, curl, build-essential, ffmpeg, redis, nginx, and certbot are installed."
 fi
@@ -140,6 +177,16 @@ if ! grep -qE '^REDIS_URL=.+' .env; then
     sed -i 's|^REDIS_URL=.*|REDIS_URL=redis://127.0.0.1:6379|' .env
   else
     printf '\nREDIS_URL=redis://127.0.0.1:6379\n' >> .env
+  fi
+fi
+
+# Ensure MongoDb_Connection_String is configured in .env
+if ! grep -qE '^MongoDb_Connection_String=.+' .env; then
+  log "Setting default MongoDb_Connection_String=mongodb://127.0.0.1:27017/pamtok in .env..."
+  if grep -qE '^MongoDb_Connection_String=' .env; then
+    sed -i 's|^MongoDb_Connection_String=.*|MongoDb_Connection_String=mongodb://127.0.0.1:27017/pamtok|' .env
+  else
+    printf '\nMongoDb_Connection_String=mongodb://127.0.0.1:27017/pamtok\n' >> .env
   fi
 fi
 
@@ -227,4 +274,7 @@ pm2 status
 if command -v redis-cli >/dev/null 2>&1; then
   printf "Redis status: %s\n" "$(redis-cli ping 2>/dev/null || echo 'NOT RESPONDING')"
 fi
-printf "\nAPI URL: https://%s\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  redis-cli ping\n  sudo nginx -t && sudo systemctl reload nginx\n" "$DOMAIN"
+if command -v mongosh >/dev/null 2>&1; then
+  printf "MongoDB status: %s\n" "$(mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' 2>/dev/null | grep -q '1' && echo 'OK' || echo 'NOT RESPONDING')"
+fi
+printf "\nAPI URL: https://%s\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  redis-cli ping\n  mongosh --eval 'db.runCommand({ ping: 1 })'\n  sudo nginx -t && sudo systemctl reload nginx\n" "$DOMAIN"
