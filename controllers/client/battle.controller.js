@@ -285,8 +285,8 @@ exports.voteBattle = async (req, res, next) => {
         }
 
         const user = await User.findById(userId);
-        if (!user) {
-            return res.status(200).json({ status: false, message: "User not found." });
+        if (!user || user.isBlock) {
+            return res.status(200).json({ status: false, message: "User not found or blocked." });
         }
 
         // Account Age Check (> 24h)
@@ -300,26 +300,34 @@ exports.voteBattle = async (req, res, next) => {
             return res.status(200).json({ status: false, message: "Invalid or inactive battle." });
         }
 
+        // Server-authoritative deadline enforcement
+        if (video.battleEndTime && new Date(video.battleEndTime) <= new Date()) {
+            return res.status(200).json({ status: false, message: "Voting has closed for this battle." });
+        }
+
+        // Prevent self-voting by either competitor
+        if (String(video.userId) === String(userId) || String(video.challengerId) === String(userId)) {
+            return res.status(200).json({ status: false, message: "Participants cannot vote in their own battle." });
+        }
+
+        const updateField = votedFor === "creator" ? "creatorVotes" : "challengerVotes";
+        const targetUserId = votedFor === "creator" ? video.userId : video.challengerId;
+        const opponentUserId = votedFor === "creator" ? video.challengerId : video.userId;
+
+        // Check Shield BEFORE consuming the user's unique vote slot
+        if (video.shieldEndTime && video.shieldEndTime > Date.now() && String(video.shieldUserId) === String(opponentUserId)) {
+            return res.status(200).json({ status: false, message: "Opponent's vote count is protected by a Shield!" });
+        }
+
         // Save vote to BattleVote schema (enforces unique [userId, videoId])
         try {
             const vote = new BattleVote({ videoId, userId, votedFor });
             await vote.save();
         } catch (err) {
             if (err.code === 11000) {
-                // Duplicate key error
                 return res.status(200).json({ status: false, message: "You have already voted on this battle." });
             }
             throw err;
-        }
-
-        // Increment count on Video document
-        const updateField = votedFor === "creator" ? "creatorVotes" : "challengerVotes";
-        const targetUserId = votedFor === "creator" ? video.userId : video.challengerId;
-        const opponentUserId = votedFor === "creator" ? video.challengerId : video.userId;
-
-        // Apply Shield: If opponent is shielded, prevent vote
-        if (video.shieldEndTime && video.shieldEndTime > Date.now() && String(video.shieldUserId) === String(opponentUserId)) {
-            return res.status(200).json({ status: false, message: "Opponent's vote count is protected by a Shield!" });
         }
 
         // Apply Double Damage: If target has double damage, increment by 2
@@ -443,6 +451,114 @@ exports.applyPowerUp = async (req, res, next) => {
         return res.status(200).json({ status: true, message: "Power-up applied safely!" });
     } catch (error) {
         console.log("Error in applyPowerUp: ", error);
+        return res.status(500).json({ status: false, message: "Internal Server Error" });
+    }
+};
+
+exports.discoverBattles = async (req, res) => {
+    try {
+        const limit = Math.min(parseInt(req.query.limit || "15", 10), 40);
+        const baseMatch = { isReelBattle: true, isBanned: false, showInFeed: { $ne: false } };
+
+        const [activeBattles, openChallenges, completedBattles, champions] = await Promise.all([
+            Video.find({ ...baseMatch, battleStatus: "active" })
+                .populate("userId", "name userName image isVerified")
+                .populate("challengerId", "name userName image isVerified")
+                .sort({ creatorVotes: -1, challengerVotes: -1, createdAt: -1 })
+                .limit(limit)
+                .lean(),
+            Video.find({ ...baseMatch, battleStatus: "waiting", battleType: "open" })
+                .populate("userId", "name userName image isVerified")
+                .sort({ createdAt: -1 })
+                .limit(limit)
+                .lean(),
+            Video.find({ ...baseMatch, battleStatus: "ended" })
+                .populate("userId", "name userName image isVerified")
+                .populate("challengerId", "name userName image isVerified")
+                .sort({ battleEndTime: -1 })
+                .limit(limit)
+                .lean(),
+            User.find({ isBlock: false, isFake: { $ne: true } })
+                .select("name userName image isVerified battlesWon battlesLost battleXp battleLevel battleBadges")
+                .sort({ battleXp: -1, battlesWon: -1 })
+                .limit(15)
+                .lean(),
+        ]);
+
+        return res.status(200).json({
+            status: true,
+            message: "Battle discovery loaded.",
+            data: { activeBattles, openChallenges, completedBattles, champions },
+        });
+    } catch (error) {
+        console.error("Error in discoverBattles:", error);
+        return res.status(500).json({ status: false, message: "Internal Server Error" });
+    }
+};
+
+exports.getBattleHistory = async (req, res) => {
+    try {
+        const { userId } = req.query;
+        if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(200).json({ status: false, message: "Valid userId is required." });
+        }
+
+        const objId = new mongoose.Types.ObjectId(userId);
+        const [user, battles] = await Promise.all([
+            User.findById(objId)
+                .select("name userName image isVerified battlesWon battlesLost battleXp battleLevel battleBadges")
+                .lean(),
+            Video.find({
+                isReelBattle: true,
+                $or: [{ userId: objId }, { challengerId: objId }],
+            })
+                .populate("userId", "name userName image isVerified")
+                .populate("challengerId", "name userName image isVerified")
+                .sort({ createdAt: -1 })
+                .limit(50)
+                .lean(),
+        ]);
+
+        return res.status(200).json({
+            status: true,
+            message: "Battle history loaded.",
+            data: { progression: user, battles },
+        });
+    } catch (error) {
+        console.error("Error in getBattleHistory:", error);
+        return res.status(500).json({ status: false, message: "Internal Server Error" });
+    }
+};
+
+exports.cancelBattle = async (req, res) => {
+    try {
+        const userId = req.query.userId || req.body.userId;
+        const videoId = req.query.videoId || req.body.videoId;
+        if (!userId || !videoId) {
+            return res.status(200).json({ status: false, message: "userId and videoId are required." });
+        }
+
+        const video = await Video.findById(videoId);
+        if (!video || !video.isReelBattle) {
+            return res.status(200).json({ status: false, message: "Battle not found." });
+        }
+        if (String(video.userId) !== String(userId)) {
+            return res.status(200).json({ status: false, message: "Only the battle creator can cancel it." });
+        }
+        if (video.battleStatus !== "waiting") {
+            return res.status(200).json({ status: false, message: "Only waiting battles can be cancelled." });
+        }
+
+        video.battleStatus = "ignored";
+        await video.save();
+
+        if (video.wagerCoins && video.wagerCoins > 0) {
+            await User.findByIdAndUpdate(userId, { $inc: { coin: video.wagerCoins } });
+        }
+
+        return res.status(200).json({ status: true, message: "Battle cancelled." });
+    } catch (error) {
+        console.error("Error in cancelBattle:", error);
         return res.status(500).json({ status: false, message: "Internal Server Error" });
     }
 };

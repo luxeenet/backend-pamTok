@@ -321,6 +321,13 @@ const userSchema = new mongoose.Schema(
      // --- REFERRAL PROGRAM ---
     referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     // ------------------------
+    // --- CREATOR BATTLE PROGRESSION ---
+    battlesWon:   { type: Number, default: 0 },
+    battlesLost:  { type: Number, default: 0 },
+    battleXp:     { type: Number, default: 0 },
+    battleLevel:  { type: Number, default: 1 },
+    battleBadges: [{ type: String, default: [] }],
+    // ----------------------------------
   },
   {
     timestamps: true,

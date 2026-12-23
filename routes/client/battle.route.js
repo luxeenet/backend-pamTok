@@ -31,4 +31,13 @@ route.post("/vote", checkAccessWithSecretKey(), BattleController.voteBattle);
 // Apply a power-up to a battle
 route.post("/powerup", checkAccessWithSecretKey(), BattleController.applyPowerUp);
 
+// Discover active, open, completed battles & champions
+route.get("/discover", checkAccessWithSecretKey(), BattleController.discoverBattles);
+
+// Get user's battle history & progression
+route.get("/history", checkAccessWithSecretKey(), BattleController.getBattleHistory);
+
+// Cancel a waiting battle
+route.post("/cancel", checkAccessWithSecretKey(), BattleController.cancelBattle);
+
 module.exports = route;
