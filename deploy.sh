@@ -150,6 +150,7 @@ fi
 
 if [ "$SKIP_GIT_PULL" != "1" ] && [ -d ".git" ]; then
   log "Pulling latest changes from origin/$BRANCH..."
+  git checkout -- package-lock.json >/dev/null 2>&1 || true
   git fetch origin "$BRANCH"
   git checkout "$BRANCH"
   git pull --ff-only origin "$BRANCH" || warn "Could not fast-forward; using current working tree."
@@ -190,13 +191,13 @@ if ! grep -qE '^MongoDb_Connection_String=.+' .env; then
   fi
 fi
 
-# 6. Install Node dependencies & generate Prisma client
+# 6. Install Node dependencies & generate Prisma client (non-fatal when using MongoDB)
 log "Installing Node.js dependencies..."
-npm ci --omit=dev || npm install --omit=dev
+npm install --omit=dev --no-audit --no-fund
 
 if [ -f "prisma/schema.prisma" ]; then
   log "Generating Prisma client..."
-  npx prisma generate
+  npx prisma generate || warn "Prisma generate failed (non-fatal; continuing with MongoDB)."
 fi
 
 # 7. Start / reload with PM2
