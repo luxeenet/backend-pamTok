@@ -248,7 +248,8 @@ http:
 EOF
 
   if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
-    $SUDO ufw allow in on docker0 to any port "$PORT" >/dev/null 2>&1 || true
+    $SUDO ufw allow from 172.16.0.0/12 to any port "$PORT" proto tcp >/dev/null 2>&1 || true
+    $SUDO ufw allow from 10.0.0.0/8 to any port "$PORT" proto tcp >/dev/null 2>&1 || true
     $SUDO ufw allow 1935/tcp >/dev/null 2>&1 || true
     $SUDO ufw allow 8000/tcp >/dev/null 2>&1 || true
   fi
