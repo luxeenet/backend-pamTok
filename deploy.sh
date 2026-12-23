@@ -332,4 +332,8 @@ fi
 if command -v mongosh >/dev/null 2>&1; then
   printf "MongoDB status: %s\n" "$(mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' 2>/dev/null | grep -q '1' && echo 'OK' || echo 'NOT RESPONDING')"
 fi
-printf "\nAPI URL: https://%s\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  redis-cli ping\n  mongosh --eval 'db.runCommand({ ping: 1 })'\n  sudo nginx -t && sudo systemctl reload nginx\n" "$DOMAIN"
+if [ -d "/etc/dokploy/traefik/dynamic" ]; then
+  printf "\nAPI URL: https://%s\nTraefik config: /etc/dokploy/traefik/dynamic/pamtok-backend.yml\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  redis-cli ping\n  mongosh --eval 'db.runCommand({ ping: 1 })'\n" "$DOMAIN"
+else
+  printf "\nAPI URL: https://%s\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  redis-cli ping\n  mongosh --eval 'db.runCommand({ ping: 1 })'\n  sudo nginx -t && sudo systemctl reload nginx\n" "$DOMAIN"
+fi
