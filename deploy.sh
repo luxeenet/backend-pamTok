@@ -12,12 +12,16 @@ set -euo pipefail
 #
 # Optional environment overrides:
 #   APP_DIR=/opt/pamtok-backend   BRANCH=main   SKIP_GIT_PULL=0
+#   DOMAIN=api.pamtok.com         CERTBOT_EMAIL=admin@pamtok.com
 # ==============================================================================
 
 REPO_URL="${REPO_URL:-https://github.com/luxeenet/backend-pamTok.git}"
 BRANCH="${BRANCH:-main}"
 DEFAULT_APP_DIR="/opt/pamtok-backend"
 SKIP_GIT_PULL="${SKIP_GIT_PULL:-0}"
+DOMAIN="${DOMAIN:-api.pamtok.com}"
+CERTBOT_EMAIL="${CERTBOT_EMAIL:-}"
+PORT="${PORT:-5000}"
 
 if [ "$(id -u)" -eq 0 ]; then
   SUDO=""
@@ -40,16 +44,18 @@ warn() {
 
 # 1. System packages
 if command -v apt-get >/dev/null 2>&1; then
-  log "Installing system dependencies (git, curl, build-essential, ffmpeg, redis-server)..."
+  log "Installing system dependencies (git, curl, build-essential, ffmpeg, redis-server, nginx, certbot)..."
   $SUDO apt-get update -y
-  $SUDO apt-get install -y curl git ca-certificates gnupg build-essential ffmpeg redis-server
+  $SUDO apt-get install -y curl git ca-certificates gnupg build-essential ffmpeg redis-server nginx certbot python3-certbot-nginx
 
   if command -v systemctl >/dev/null 2>&1; then
     $SUDO systemctl enable redis-server >/dev/null 2>&1 || true
     $SUDO systemctl start redis-server >/dev/null 2>&1 || true
+    $SUDO systemctl enable nginx >/dev/null 2>&1 || true
+    $SUDO systemctl start nginx >/dev/null 2>&1 || true
   fi
 else
-  warn "apt-get not found. Ensure git, curl, build-essential, ffmpeg, and redis are installed."
+  warn "apt-get not found. Ensure git, curl, build-essential, ffmpeg, redis, nginx, and certbot are installed."
 fi
 
 # 2. Node.js (v20 LTS)
@@ -137,6 +143,64 @@ if command -v systemctl >/dev/null 2>&1; then
   fi
 fi
 
+# 8. Configure Nginx reverse proxy for DOMAIN (HTTP + WebSocket/Socket.IO + large uploads)
+if command -v nginx >/dev/null 2>&1; then
+  log "Configuring Nginx reverse proxy for $DOMAIN -> 127.0.0.1:$PORT..."
+  NGINX_CONF="/etc/nginx/sites-available/$DOMAIN"
+  $SUDO tee "$NGINX_CONF" >/dev/null <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $DOMAIN;
+
+    client_max_body_size 500M;
+
+    location / {
+        proxy_pass http://127.0.0.1:$PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_cache_bypass \$http_upgrade;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+}
+EOF
+
+  $SUDO ln -sf "$NGINX_CONF" "/etc/nginx/sites-enabled/$DOMAIN"
+  $SUDO rm -f /etc/nginx/sites-enabled/default
+  $SUDO nginx -t
+  $SUDO systemctl reload nginx
+
+  # Open firewall ports if UFW is active
+  if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
+    log "Configuring UFW firewall rules..."
+    $SUDO ufw allow 'Nginx Full' >/dev/null 2>&1 || true
+    $SUDO ufw allow 1935/tcp >/dev/null 2>&1 || true
+    $SUDO ufw allow 8000/tcp >/dev/null 2>&1 || true
+  fi
+
+  # 9. Provision / renew Let's Encrypt SSL certificate
+  if command -v certbot >/dev/null 2>&1; then
+    log "Configuring SSL with Certbot for $DOMAIN..."
+    if [ -n "$CERTBOT_EMAIL" ]; then
+      CERTBOT_EMAIL_ARG="--email $CERTBOT_EMAIL"
+    else
+      CERTBOT_EMAIL_ARG="--register-unsafely-without-email"
+    fi
+
+    if $SUDO certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --redirect $CERTBOT_EMAIL_ARG; then
+      log "SSL enabled for https://$DOMAIN"
+    else
+      warn "Certbot failed for $DOMAIN (make sure DNS A record points to this VPS). Re-run: sudo certbot --nginx -d $DOMAIN"
+    fi
+  fi
+fi
+
 log "Deployment complete!"
 pm2 status
-printf "\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n"
+printf "\nAPI URL: https://%s\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  sudo nginx -t && sudo systemctl reload nginx\n" "$DOMAIN"
