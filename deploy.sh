@@ -49,10 +49,21 @@ if command -v apt-get >/dev/null 2>&1; then
   $SUDO apt-get install -y curl git ca-certificates gnupg build-essential ffmpeg redis-server nginx certbot python3-certbot-nginx
 
   if command -v systemctl >/dev/null 2>&1; then
-    $SUDO systemctl enable redis-server >/dev/null 2>&1 || true
-    $SUDO systemctl start redis-server >/dev/null 2>&1 || true
-    $SUDO systemctl enable nginx >/dev/null 2>&1 || true
-    $SUDO systemctl start nginx >/dev/null 2>&1 || true
+    $SUDO systemctl enable --now redis-server >/dev/null 2>&1 || true
+    $SUDO systemctl enable --now nginx >/dev/null 2>&1 || true
+  else
+    $SUDO service redis-server start >/dev/null 2>&1 || true
+    $SUDO service nginx start >/dev/null 2>&1 || true
+  fi
+
+  if command -v redis-cli >/dev/null 2>&1; then
+    if redis-cli ping 2>/dev/null | grep -q "PONG"; then
+      log "Redis is running (PONG)."
+    else
+      warn "Redis did not respond to ping; attempting restart..."
+      $SUDO systemctl restart redis-server >/dev/null 2>&1 || $SUDO service redis-server restart >/dev/null 2>&1 || true
+      redis-cli ping 2>/dev/null | grep -q "PONG" && log "Redis is running (PONG)." || warn "Redis still not responding on 127.0.0.1:6379."
+    fi
   fi
 else
   warn "apt-get not found. Ensure git, curl, build-essential, ffmpeg, redis, nginx, and certbot are installed."
@@ -119,6 +130,16 @@ if [ ! -f ".env" ]; then
   else
     warn ".env file not found in $APP_DIR. Create .env before starting in production."
     exit 1
+  fi
+fi
+
+# Ensure REDIS_URL is configured in .env so PM2 cluster Socket.IO adapter & feed cache work
+if ! grep -qE '^REDIS_URL=.+' .env; then
+  log "Setting default REDIS_URL=redis://127.0.0.1:6379 in .env..."
+  if grep -qE '^REDIS_URL=' .env; then
+    sed -i 's|^REDIS_URL=.*|REDIS_URL=redis://127.0.0.1:6379|' .env
+  else
+    printf '\nREDIS_URL=redis://127.0.0.1:6379\n' >> .env
   fi
 fi
 
@@ -203,4 +224,7 @@ fi
 
 log "Deployment complete!"
 pm2 status
-printf "\nAPI URL: https://%s\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  sudo nginx -t && sudo systemctl reload nginx\n" "$DOMAIN"
+if command -v redis-cli >/dev/null 2>&1; then
+  printf "Redis status: %s\n" "$(redis-cli ping 2>/dev/null || echo 'NOT RESPONDING')"
+fi
+printf "\nAPI URL: https://%s\nUseful commands:\n  pm2 logs\n  pm2 restart all\n  pm2 monit\n  redis-cli ping\n  sudo nginx -t && sudo systemctl reload nginx\n" "$DOMAIN"
