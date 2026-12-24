@@ -992,15 +992,15 @@ exports.getAllVideos = async (req, res, next) => {
 
     // ── Redis Seen-ID: load persisted seen posts (supplement DB WatchHistory) ──
     const redisSeen = userId ? await redisFeed.getSeenPosts(userId) : new Set();
-    // On pull-to-refresh, drop the last 2h of Redis-tracked seen IDs so fresh
-    // content surfaces immediately without losing the older seen-penalty history.
+    // On pull-to-refresh, clear only the ranked feed list cache & in-memory candidate cache
+    // so a fresh batch of UNSEEN videos is ranked (do NOT wipe seen history on refresh!).
     if (isRefresh && userId) {
-      await redisFeed.purgeFreshSeenOnRefresh(userId);
-      await feedSession.clearSession(userId);
       await redisFeed.clearUserFeedCache(userId, cacheKey);
     }
 
-    const sessionServedIds = userId ? await feedSession.getServedSessionIds(userId) : new Set();
+    const sessionServedIds = (userId && feedType !== "following")
+      ? await feedSession.getServedSessionIds(userId)
+      : new Set();
 
     // Helper function to select appropriate video quality with fallback
     const selectVideoQuality = (video, networkSpeed, dataSaver, force720pHD) => {
@@ -1173,8 +1173,16 @@ exports.getAllVideos = async (req, res, next) => {
       isProcessing: { $ne: true },
     };
 
-    if (userId && sessionServedIds.size > 0) {
-      const excludedObjectIds = Array.from(sessionServedIds)
+    // Exclude session-served (and on refresh, recently seen) videos for For You / Battle feeds
+    // so pulling to refresh surfaces genuinely new unseen content (TikTok-style).
+    const excludedIdSet = new Set(sessionServedIds);
+    if (isRefresh && feedType !== "following") {
+      redisSeen.forEach(id => excludedIdSet.add(id));
+      recentlyViewedIds.forEach(id => excludedIdSet.add(id));
+    }
+
+    if (userId && feedType !== "following" && excludedIdSet.size > 0) {
+      const excludedObjectIds = Array.from(excludedIdSet)
         .map(id => { try { return new mongoose.Types.ObjectId(id); } catch (e) { return null; } })
         .filter(id => id !== null);
       if (excludedObjectIds.length > 0) {
@@ -1200,7 +1208,28 @@ exports.getAllVideos = async (req, res, next) => {
     }
 
     if (feedType === "following") {
-      matchCondition.userId = { $in: followingList, $ne: userId };
+      if (!userId || followingList.length === 0) {
+        return res.status(200).json({
+          status: true,
+          message: "Follow creators to see their videos here.",
+          serverTimestamp: Date.now(),
+          data: [],
+          config: {
+            preloadDepth: 3,
+            autoPlayEnabled: global.settingJSON?.autoPlayEnabled ?? true,
+            viewTrackingThreshold: 2,
+            adsEnabled: false,
+            internalAdsEnabled: false,
+          },
+          pagination: {
+            hasMore: false,
+            nextStart: start,
+            totalAvailable: 0,
+            currentLimit: limit,
+          },
+        });
+      }
+      matchCondition.userId = { $in: followingList };
     }
 
     if (feedType === "reelBattle") {
@@ -1227,6 +1256,9 @@ exports.getAllVideos = async (req, res, next) => {
     // Per-user candidate cache key — individual users get their own cache so
     // they don't share the same sorted pool and see repeated content.
     const perUserCacheKey = `${userKey}_${cacheKey}`;
+    if (isRefresh) {
+      candidateCache.delete(perUserCacheKey);
+    }
 
     // Redis Feed List Caching (isRefresh / page = 1 vs Load More page > 1)
     let cachedFeedIds = null;
@@ -1815,7 +1847,9 @@ exports.getAllVideos = async (req, res, next) => {
       }
     ]);
 
-    candidates.push(...activeLives);
+    if (feedType !== "following") {
+      candidates.push(...activeLives);
+    }
 
     // 3. STAGE 2 - Scoring Engine (delegates to feedScoring util)
     let scoredVideos = candidates.map(video => {

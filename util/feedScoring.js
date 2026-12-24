@@ -158,13 +158,14 @@ function calculatePostScore(post, ctx) {
     score += 25000;
   }
 
-  // 8. Deterministic per-post jitter (stable across pages for the same post)
-  const idHash     = videoIdStr.split("").reduce((acc, c) => acc + c.charCodeAt(0), 0);
-  const stableJitter = (idHash % 1000) / 1000 * 5000;
-  score += stableJitter;
-
-  // 9. Per-page entropy (different ordering every page scroll)
-  score += pageSeed * 3000000;
+  // 8. Per-post, per-request exploration jitter (varies on every refresh/page)
+  const seedInt = Math.floor((pageSeed || 0.5) * 999983);
+  let mixHash = seedInt;
+  for (let i = 0; i < videoIdStr.length; i++) {
+    mixHash = ((mixHash * 31) + videoIdStr.charCodeAt(i)) % 1000003;
+  }
+  const explorationJitter = (mixHash / 1000003) * 1500000;
+  score += explorationJitter;
 
   // 10. Seen-content penalties
   if (softWatchedIds.has(videoIdStr))   score -= 10000000;
